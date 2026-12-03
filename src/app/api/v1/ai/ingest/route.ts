@@ -1,0 +1,257 @@
+import { NextResponse, type NextRequest } from "next/server";
+import { authenticateApiKey } from "@/lib/api/auth";
+import { parseNaturalLanguageTransaction } from "@/lib/ai-parser/natural-language";
+import { applyAutomationRules } from "@/lib/automation/rules-engine";
+import type { Account, AutomationRule, Category, Subcategory, Tag } from "@/types/finance";
+
+// POST /api/v1/ai/ingest - Ingesta inteligente desde texto natural para asistentes IA, bots o n8n/Make
+export async function POST(request: NextRequest) {
+  const auth = await authenticateApiKey(request, "ai:ingest");
+  if (!auth.ok) return auth.response;
+
+  const { userId, apiKeyId, supabase } = auth.ctx;
+
+  let body: Record<string, unknown>;
+  try {
+    body = await request.json();
+  } catch {
+    return NextResponse.json({ error: "INVALID_JSON", message: "Cuerpo JSON inválido." }, { status: 400 });
+  }
+
+  const rawText = typeof body.text === "string" ? body.text.trim() : "";
+  if (!rawText) {
+    return NextResponse.json(
+      { error: "MISSING_TEXT", message: "El campo 'text' es obligatorio y debe contener la instrucción en lenguaje natural." },
+      { status: 400 }
+    );
+  }
+
+  const defaultAccount = typeof body.default_account === "string" ? body.default_account : undefined;
+  const autoApplyRules = body.auto_apply_rules !== false;
+  const dryRun = body.dry_run === true;
+  const externalRef = typeof body.external_ref === "string" && body.external_ref.trim()
+    ? body.external_ref.trim()
+    : null;
+
+  // Verifica idempotencia antes de duplicar en modo real
+  if (!dryRun && externalRef) {
+    const { data: existing } = await supabase
+      .from("transactions")
+      .select("*")
+      .eq("user_id", userId)
+      .eq("external_ref", externalRef)
+      .maybeSingle();
+
+    if (existing) {
+      await supabase.from("ai_ingestion_logs").insert({
+        user_id: userId,
+        api_key_id: apiKeyId,
+        endpoint: "/api/v1/ai/ingest",
+        raw_text: rawText,
+        request_payload: body,
+        parsed_result: { idempotent: true, transaction_id: existing.id },
+        created_transaction_id: existing.id,
+        status: "duplicate",
+      });
+      return NextResponse.json({
+        dry_run: false,
+        idempotent: true,
+        transaction: existing,
+      });
+    }
+  }
+
+  // Carga el catálogo del usuario para matching exacto y aplicación de reglas
+  const [profileRes, accountsRes, categoriesRes, subcategoriesRes, tagsRes, rulesRes] =
+    await Promise.all([
+      supabase.from("profiles").select("*").eq("id", userId).maybeSingle(),
+      supabase.from("accounts").select("*").eq("user_id", userId).eq("is_archived", false),
+      supabase.from("categories").select("*").eq("user_id", userId),
+      supabase.from("subcategories").select("*").eq("user_id", userId),
+      supabase.from("tags").select("*").eq("user_id", userId),
+      supabase.from("automation_rules").select("*").eq("user_id", userId).eq("is_active", true),
+    ]);
+
+  const accounts = (accountsRes.data || []) as Account[];
+  const categories = (categoriesRes.data || []) as Category[];
+  const subcategories = (subcategoriesRes.data || []) as Subcategory[];
+  const tags = (tagsRes.data || []) as Tag[];
+  const rules = (rulesRes.data || []) as AutomationRule[];
+
+  const parsed = parseNaturalLanguageTransaction(
+    rawText,
+    {
+      accounts,
+      categories,
+      subcategories,
+      tags,
+      baseCurrency: profileRes.data?.base_currency || "ARS",
+      timezone: profileRes.data?.timezone || "America/Argentina/Buenos_Aires",
+    },
+    defaultAccount
+  );
+
+  // Aplica reglas automáticas sobre el movimiento principal y los adicionales
+  const movements = [parsed.primary, ...parsed.additional_movements].map((mov) => {
+    if (!autoApplyRules || !mov.account_id) {
+      return { movement: mov, matchedRules: [] as string[] };
+    }
+    const res = applyAutomationRules(
+      {
+        account_id: mov.account_id,
+        to_account_id: mov.to_account_id,
+        category_id: mov.category_id,
+        subcategory_id: mov.subcategory_id,
+        amount: mov.amount,
+        type: mov.type,
+        description: mov.description,
+        merchant: mov.merchant,
+        notes: mov.notes,
+        tag_ids: mov.tag_ids,
+      },
+      rules,
+      "on_ai_ingest",
+      tags
+    );
+    const cat = categories.find((c) => c.id === res.candidate.category_id) || null;
+    const sub = subcategories.find((s) => s.id === res.candidate.subcategory_id) || null;
+    return {
+      movement: {
+        ...mov,
+        type: res.candidate.type,
+        to_account_id: res.candidate.to_account_id ?? mov.to_account_id,
+        category_id: res.candidate.category_id ?? null,
+        category_name: cat?.name || null,
+        subcategory_id: res.candidate.subcategory_id ?? null,
+        subcategory_name: sub?.name || null,
+        merchant: res.candidate.merchant ?? mov.merchant,
+        tag_ids: res.candidate.tag_ids || [],
+        tag_names: (res.candidate.tag_ids || [])
+          .map((id) => tags.find((t) => t.id === id)?.name)
+          .filter(Boolean) as string[],
+      },
+      matchedRules: res.matchedRuleNames,
+    };
+  });
+
+  if (dryRun) {
+    await supabase.from("ai_ingestion_logs").insert({
+      user_id: userId,
+      api_key_id: apiKeyId,
+      endpoint: "/api/v1/ai/ingest",
+      raw_text: rawText,
+      request_payload: body,
+      parsed_result: { movements, warnings: parsed.warnings },
+      status: "dry_run",
+    });
+
+    return NextResponse.json({
+      dry_run: true,
+      proposal: movements[0].movement,
+      additional_proposals: movements.slice(1).map((m) => m.movement),
+      matched_rules: movements.flatMap((m) => m.matchedRules),
+      warnings: parsed.warnings,
+    });
+  }
+
+  // Validación antes de guardar
+  if (movements[0].movement.amount <= 0 || !movements[0].movement.account_id) {
+    const errMsg = parsed.warnings.join(" ") || "No se pudo interpretar monto o cuenta válida.";
+    await supabase.from("ai_ingestion_logs").insert({
+      user_id: userId,
+      api_key_id: apiKeyId,
+      endpoint: "/api/v1/ai/ingest",
+      raw_text: rawText,
+      request_payload: body,
+      parsed_result: { movements },
+      status: "error",
+      error_message: errMsg,
+    });
+    return NextResponse.json({ error: "PARSE_INCOMPLETE", message: errMsg, proposal: movements[0].movement }, { status: 422 });
+  }
+
+  const createdTransactions = [];
+  for (let idx = 0; idx < movements.length; idx++) {
+    const { movement } = movements[idx];
+    if (movement.amount <= 0 || !movement.account_id) continue;
+
+    const { data: inserted, error: insertErr } = await supabase
+      .from("transactions")
+      .insert({
+        user_id: userId,
+        account_id: movement.account_id,
+        to_account_id: movement.type === "transfer" ? movement.to_account_id : null,
+        category_id: movement.type === "transfer" ? null : movement.category_id,
+        subcategory_id: movement.type === "transfer" ? null : movement.subcategory_id,
+        amount: movement.amount,
+        currency: movement.currency,
+        exchange_rate_to_base: 1,
+        type: movement.type,
+        description: movement.description,
+        merchant: movement.merchant,
+        notes: movement.notes || `Ingerido por IA: "${rawText}"`,
+        transaction_date: movement.transaction_date,
+        status: "posted",
+        source: "ai_api",
+        external_ref: externalRef ? (idx === 0 ? externalRef : `${externalRef}-${idx + 1}`) : null,
+      })
+      .select("*")
+      .single();
+
+    if (insertErr || !inserted) {
+      await supabase.from("ai_ingestion_logs").insert({
+        user_id: userId,
+        api_key_id: apiKeyId,
+        endpoint: "/api/v1/ai/ingest",
+        raw_text: rawText,
+        request_payload: body,
+        parsed_result: { movement },
+        status: "error",
+        error_message: insertErr?.message || "Error al insertar movimiento",
+      });
+      return NextResponse.json({ error: "INSERT_FAILED", message: insertErr?.message }, { status: 500 });
+    }
+
+    if (movement.tag_ids.length > 0) {
+      await supabase.from("transaction_tags").insert(
+        movement.tag_ids.map((tid) => ({
+          transaction_id: inserted.id,
+          tag_id: tid,
+          user_id: userId,
+        }))
+      );
+    }
+
+    createdTransactions.push(inserted);
+  }
+
+  const primaryCreated = createdTransactions[0];
+  const { data: updatedAccount } = await supabase
+    .from("accounts")
+    .select("id, name, currency, current_balance")
+    .eq("id", primaryCreated.account_id)
+    .single();
+
+  await supabase.from("ai_ingestion_logs").insert({
+    user_id: userId,
+    api_key_id: apiKeyId,
+    endpoint: "/api/v1/ai/ingest",
+    raw_text: rawText,
+    request_payload: body,
+    parsed_result: { movements },
+    created_transaction_id: primaryCreated.id,
+    status: "success",
+  });
+
+  return NextResponse.json(
+    {
+      dry_run: false,
+      transaction: primaryCreated,
+      created_transactions: createdTransactions,
+      matched_rules: movements.flatMap((m) => m.matchedRules),
+      account_balance: updatedAccount,
+      warnings: parsed.warnings,
+    },
+    { status: 201 }
+  );
+}

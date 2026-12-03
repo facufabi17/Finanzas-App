@@ -1,0 +1,11 @@
+Fecha,Tipo,Monto,Descripcion,Comercio,Categoria,Subcategoria,Etiquetas,Cuenta destino
+2026-11-12,Ingreso,550000,Sueldo mensual neto,Empleador SA,Ingreso,"Salario, facturas",,
+2026-11-12,Transferencia,45730.97,Transferencia a cuenta propia,Banco Patagonia,,,debin,Banco Patagonia
+2026-11-15,Gasto,19900,Regalo ropa para Edu,Uni*locas mayorista,Compras,"Regalos, alegrías","regalo, familia",
+2026-11-16,Gasto,800,Materiales de maqueta facultad,Libreria Facultad,Vida y entretenimiento,"Educación, desarrollo personal","facultad, maquetas",
+2026-11-18,Gasto,42500.50,Compra semanal de supermercado,Supermercado Coto,Comida y bebidas,Comestibles,familia,
+2026-11-20,Gasto,4800,Cafe y medialunas desayuno,Cafeteria Central,Comida y bebidas,"Bar, cafetería",,
+2026-11-22,Gasto,25200,Pasaje micro larga distancia,Terminal Omnibus,Transporte,Larga distancia,,
+2026-11-23,Gasto,39065.60,Cuota mensual de prestamo,Banco Galicia,Gastos financieros,"Préstamos, intereses",cuotas,
+2026-11-23,Ingreso,40000,Aporte familiar para cuota,Familia,Ingreso,Reembolsos y devoluciones,"familia, reembolso",
+2026-11-26,Gasto,13977.83,Pago VEP monotributo ARCA,ARCA,Gastos financieros,Impuestos,,

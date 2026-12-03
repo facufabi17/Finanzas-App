@@ -1,0 +1,113 @@
+================================================================================
+GUÍA EXACTA DE IMPORTACIÓN DE MOVIMIENTOS (CSV / EXCEL) — FINANZASPRO
+================================================================================
+
+1. CÓMO USAR EL IMPORTADOR EN LA APP
+--------------------------------------------------------------------------------
+1) Abrí la sección "Cuentas" en el menú y entrá a la pestaña "Importar CSV / Excel".
+2) Elegí la "Cuenta destino" donde se van a cargar los movimientos (por ejemplo:
+   Banco Galicia, Mercado Pago, Banco Patagonia, etc.).
+3) Opcionalmente elegí una Categoría / Subcategoría por defecto para filas que
+   no traigan categoría en el archivo.
+4) Subí tu archivo .csv, .xlsx o .xls (podés probar primero con el archivo
+   "ejemplo-movimientos.csv" de esta misma carpeta).
+5) Revisá el mapeo de columnas (la app las detecta automáticamente si usás los
+   nombres recomendados), ajustá cualquier fila en la vista previa si hace falta
+   y hacé clic en "Importar X movimientos".
+
+
+2. COLUMNAS RECOMENDADAS (ENCABEZADO EXACTO DEL CSV)
+--------------------------------------------------------------------------------
+Encabezado ideal (primera fila del archivo):
+
+Fecha,Tipo,Monto,Descripcion,Comercio,Categoria,Subcategoria,Etiquetas,Cuenta destino
+
+Detalle de cada columna:
+- Fecha (recomendada):
+    Formatos aceptados:
+      * AAAA-MM-DD  -> ej: 2026-11-26  (RECOMENDADO)
+      * DD/MM/AAAA  -> ej: 26/11/2026
+      * DD-MM-AAAA  -> ej: 26-11-2026
+
+- Tipo (recomendada):
+    Valores aceptados (no distingue mayúsculas):
+      * Gasto          (también acepta: Egreso, Debito, Expense)
+      * Ingreso        (también acepta: Credito, Income)
+      * Transferencia  (también acepta: Transf, Transfer)
+    Nota: Si omitís la columna Tipo y tus montos vienen con signo negativo
+    (ej: -13977.83) el importador detecta automáticamente negativo = Gasto y
+    positivo = Ingreso.
+
+- Monto (OBLIGATORIA):
+    Siempre escribir el número sin texto raro. Formatos válidos:
+      * 13977.83     (punto decimal, RECOMENDADO en CSV)
+      * 13.977,83    (formato argentino entre comillas: "13.977,83")
+      * 550000       (entero sin decimales)
+    IMPORTANTE: Si usás coma decimal (13977,83) en un archivo CSV separado por
+    comas, SIEMPRE encerrá el número entre comillas dobles ("13977,83") para que
+    no se divida en dos columnas.
+
+- Descripcion (recomendada):
+    Texto libre del movimiento. Ej: "Pago VEP monotributo ARCA".
+
+- Comercio (opcional):
+    Nombre del comercio o persona. Ej: "Supermercado Coto", "Uni*locas mayorista".
+
+- Categoria (opcional):
+    Debe coincidir con una de tus 11 categorías principales:
+      1. Comida y bebidas
+      2. Compras
+      3. Vivienda
+      4. Transporte
+      5. Vehículo
+      6. Vida y entretenimiento
+      7. Comunicación, PC
+      8. Gastos financieros
+      9. Inversiones
+     10. Ingreso
+     11. Otros
+    Tip: También podés poner "Categoría > Subcategoría" en la misma celda, por
+    ejemplo: Comida y bebidas > Comestibles
+
+- Subcategoria (opcional):
+    Nombre de la subcategoría. Si contiene una coma en su nombre, encerrala entre
+    comillas dobles en el CSV, por ejemplo:
+      "Bar, cafetería"
+      "Restaurante, comida rápida"
+      "Regalos, alegrías"
+      "Educación, desarrollo personal"
+      "Préstamos, intereses"
+      "Salario, facturas"
+
+- Etiquetas (opcional):
+    Una o varias etiquetas separadas por coma o punto y coma (encerradas entre
+    comillas si hay más de una). Ej: "facultad, maquetas" o "familia, reembolso".
+
+- Cuenta destino (opcional — SOLO para filas donde Tipo = Transferencia):
+    Nombre exacto de tu otra cuenta en FinanzasPro (ej: Banco Patagonia,
+    Mercado Pago, Banco Galicia).
+    Si la completás, el movimiento resta de la cuenta seleccionada arriba y suma
+    automáticamente en la Cuenta destino sin duplicar gastos ni ingresos.
+
+
+3. EJEMPLO MÍNIMO (SOLO 4 COLUMNAS)
+--------------------------------------------------------------------------------
+Si tu banco exporta un CSV simple con pocas columnas, con esto ya alcanza:
+
+Fecha,Tipo,Monto,Descripcion
+2026-11-26,Gasto,13977.83,Pago ARCA VEP
+2026-11-23,Ingreso,40000,Aporte familiar
+2026-11-22,Gasto,25200,Pasaje micro
+
+
+4. DETECCIÓN DE DUPLICADOS Y REGLAS AUTOMÁTICAS
+--------------------------------------------------------------------------------
+- Duplicados: Si ya existe en esa misma cuenta un movimiento en el mismo día y
+  con el mismo monto, el importador lo marca como "Duplicado" y lo omite si está
+  tildada la casilla "Omitir duplicados".
+- Reglas automáticas: Si está tildada la casilla "Aplicar reglas automáticas",
+  antes de guardar se ejecutan tus reglas de IA & Reglas (por ejemplo, asignar
+  categoría o etiquetas automáticamente por comercio).
+- Codificación recomendada: Guardar el archivo CSV como "CSV UTF-8 (delimitado
+  por comas)" desde Excel o Google Sheets para que se conserven bien las tildes
+  y la letra ñ.

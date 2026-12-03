@@ -55,9 +55,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {/* Sidebar fijo en escritorio */}
       <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 border-r border-slate-200 dark:border-slate-800/80 bg-white dark:bg-[#0d1321] px-4 py-5 z-30">
         <div className="flex items-center gap-3 px-2 mb-6">
-          <div className="h-9 w-9 rounded-xl bg-gradient-to-br from-emerald-400 to-teal-600 flex items-center justify-center text-slate-950 font-black shadow-lg shadow-emerald-500/20">
-            F$
-          </div>
+          <img
+            src="/icons/logo-finanzas.svg"
+            alt="FinanzasPro"
+            className="h-10 w-10 rounded-xl shadow-lg shadow-emerald-500/20"
+          />
           <div>
             <p className="font-bold tracking-tight text-base leading-none">FinanzasPro</p>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
@@ -134,9 +136,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         {/* Header compacto móvil */}
         <header className="lg:hidden sticky top-0 z-30 flex items-center justify-between border-b border-slate-200 dark:border-slate-800/80 bg-white/90 dark:bg-[#090d16]/90 backdrop-blur px-4 py-3">
           <Link href="/" className="flex items-center gap-2.5">
-            <div className="h-8 w-8 rounded-xl bg-gradient-to-br from-emerald-400 to-teal-600 flex items-center justify-center text-slate-950 font-black text-xs">
-              F$
-            </div>
+            <img
+              src="/icons/logo-finanzas.svg"
+              alt="FinanzasPro"
+              className="h-9 w-9 rounded-xl"
+            />
             <div>
               <p className="font-bold text-sm leading-none">FinanzasPro</p>
               <p className="text-[10px] text-slate-500 dark:text-slate-400">

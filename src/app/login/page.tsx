@@ -63,9 +63,11 @@ export default function LoginPage() {
     <div className="min-h-screen flex items-center justify-center p-4 bg-[#090d16] text-slate-100">
       <div className="w-full max-w-md rounded-3xl border border-slate-800 bg-[#111827] p-7 shadow-2xl space-y-6">
         <div className="text-center space-y-2">
-          <div className="mx-auto h-12 w-12 rounded-2xl bg-gradient-to-br from-emerald-400 to-teal-600 flex items-center justify-center text-slate-950 font-black text-lg shadow-lg shadow-emerald-500/25">
-            F$
-          </div>
+          <img
+            src="/icons/logo-finanzas.svg"
+            alt="FinanzasPro"
+            className="mx-auto h-14 w-14 rounded-2xl shadow-lg shadow-emerald-500/25"
+          />
           <h1 className="text-2xl font-bold tracking-tight">FinanzasPro</h1>
           <p className="text-xs text-slate-400">
             Cuentas ilimitadas, automatizaciones, importador CSV/Excel y API lista para IA.

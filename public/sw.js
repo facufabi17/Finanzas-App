@@ -1,9 +1,8 @@
 // Service Worker de FinanzasPro: caché segura en producción sin interferir con localhost/dev
-const CACHE_NAME = "finanzaspro-cache-v2";
+const CACHE_NAME = "finanzaspro-cache-v3";
 const STATIC_ASSETS = [
   "/manifest.json",
-  "/icons/icon-192.png",
-  "/icons/icon-512.png",
+  "/icons/logo-finanzas.svg",
 ];
 
 self.addEventListener("install", (event) => {

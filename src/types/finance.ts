@@ -6,6 +6,7 @@ export type AccountType =
   | "cash"
   | "credit_card"
   | "investment"
+  | "receivable"
   | "other";
 
 export type CategoryNature = "need" | "want" | "must";

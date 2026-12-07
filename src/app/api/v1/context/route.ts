@@ -74,6 +74,15 @@ export async function GET(request: NextRequest) {
       )
   );
 
+  const totalReceivables = round2(
+    accounts
+      .filter((a) => a.account_type === "receivable")
+      .reduce(
+        (sum, a) => sum + Math.max(0, convertToBase(a.current_balance, a.currency, baseCurrency, rates)),
+        0
+      )
+  );
+
   return NextResponse.json({
     profile: profileRes.data || {
       base_currency: baseCurrency,
@@ -81,6 +90,7 @@ export async function GET(request: NextRequest) {
       timezone: "America/Argentina/Buenos_Aires",
     },
     net_worth: netWorth,
+    total_receivables: totalReceivables,
     base_currency: baseCurrency,
     accounts,
     categories,

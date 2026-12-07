@@ -69,8 +69,10 @@ export function computeNetWorthSnapshot(
 
   let liquidAssets = 0;
   let investmentAssets = 0;
+  let receivableAssets = 0;
   let creditCardLiabilities = 0;
   let negativeAccountLiabilities = 0;
+  let debtLiabilities = 0;
 
   const activeAccounts = accounts.filter((a) => !a.is_archived && a.include_in_net_worth);
 
@@ -89,6 +91,10 @@ export function computeNetWorthSnapshot(
       );
       // Usa el mayor entre valorización de tenencias y saldo de la cuenta de inversión para no duplicar ni subestimar
       investmentAssets += Math.max(Math.max(0, balBase), holdingsVal);
+    } else if (acc.account_type === "receivable") {
+      // Cuentas por cobrar a terceros: saldo positivo = activo por cobrar; negativo = saldo a favor del tercero
+      if (balBase >= 0) receivableAssets += balBase;
+      else debtLiabilities += Math.abs(balBase);
     } else if (balBase >= 0) {
       liquidAssets += balBase;
     } else {
@@ -96,8 +102,6 @@ export function computeNetWorthSnapshot(
     }
   }
 
-  let receivableAssets = 0;
-  let debtLiabilities = 0;
   for (const d of debts) {
     if (d.status !== "active") continue;
     const amtBase = convertToBase(d.remaining_amount, d.currency, baseCurrency, effectiveRates);

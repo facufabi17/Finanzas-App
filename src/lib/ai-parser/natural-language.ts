@@ -552,7 +552,132 @@ const GENERIC_ACCOUNT_TOKENS = new Set([
   "amex",
   "personal",
   "principal",
+  "cobrar",
+  "tercero",
+  "terceros",
+  "reembolso",
+  "reembolsos",
+  "deuda",
+  "deudas",
 ]);
+
+// Extrae los alias del tercero desde el nombre de una cuenta 'receivable' (ej. "Por cobrar - Mamá" -> ["por cobrar mama", "mama"])
+function getReceivableAliases(account: Account): string[] {
+  const full = normalizeText(account.name).replace(/[-–—:/]+/g, " ").replace(/\s+/g, " ").trim();
+  const stripped = full
+    .replace(/\b(por\s+cobrar|a\s+cobrar|cobrar|terceros?|reembolsos?|deudas?|cuenta|prestamo|prestamos)\b/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const aliases = new Set<string>();
+  if (full) aliases.add(full);
+  if (stripped && stripped.length >= 2) aliases.add(stripped);
+  return Array.from(aliases);
+}
+
+// Detecta si la frase describe un gasto por cuenta de un tercero o un reembolso contra una cuenta 'receivable'
+function detectReceivableTransfer(
+  clause: string,
+  activeAccounts: Account[],
+  options: ParseNaturalLanguageOptions = {}
+): { from: Account; to: Account; direction: "paid_for_third_party" | "reimbursement" } | null {
+  const receivableAccounts = activeAccounts.filter((a) => a.account_type === "receivable");
+  if (receivableAccounts.length === 0) return null;
+
+  const cleaned = stripCategoryDirectives(clause);
+  const norm = normalizeText(cleaned);
+
+  // Un regalo explícito ("regalo para Edu") es gasto propio, no una cuenta por cobrar
+  const isGift = /\b(regalo|regalos|cumpleanos|aniversario)\b/.test(norm);
+
+  // Busca qué cuenta 'receivable' coincide en el texto
+  let matchedReceivable: { account: Account; alias: string; score: number } | null = null;
+  for (const rAcc of receivableAccounts) {
+    const aliases = getReceivableAliases(rAcc);
+    for (const alias of aliases) {
+      const hits = findAllWordBoundaryMatches(norm, alias);
+      if (hits.length === 0) continue;
+      const score = alias === normalizeText(rAcc.name).replace(/[-–—:/]+/g, " ").replace(/\s+/g, " ").trim()
+        ? 100 + alias.length
+        : 60 + alias.length;
+      if (!matchedReceivable || score > matchedReceivable.score) {
+        matchedReceivable = { account: rAcc, alias, score };
+      }
+    }
+  }
+  if (!matchedReceivable) return null;
+
+  const ownAccounts = activeAccounts.filter((a) => a.account_type !== "receivable");
+  if (ownAccounts.length === 0) return null;
+
+  // Resuelve la contraparte propia (cuenta desde la que se pagó o hacia la que entró la devolución)
+  const resolveOwnAccount = (): Account | null => {
+    if (options.forceAccountId) {
+      const f = findAccountByReference(ownAccounts, options.forceAccountId);
+      if (f) return f;
+    }
+    if (options.forceAccount && options.defaultAccountHint) {
+      const f = findAccountByReference(ownAccounts, options.defaultAccountHint);
+      if (f) return f;
+    }
+
+    const detected = detectAccountsInText(clause, ownAccounts, {
+      defaultAccountHint: options.defaultAccountHint,
+    });
+    if (detected.from) return detected.from;
+
+    // Si dice "con la tarjeta" / "con tarjeta" y hay una única tarjeta de crédito activa
+    if (/\b(con\s+(?:la\s+|mi\s+)?tarjeta|en\s+(?:la\s+|mi\s+)?tarjeta|por\s+tarjeta)\b/.test(norm)) {
+      const cards = ownAccounts.filter((a) => a.account_type === "credit_card");
+      if (cards.length === 1) return cards[0];
+    }
+    // Si dice "en efectivo" y hay una única cuenta de efectivo activa
+    if (/\b(en\s+efectivo|con\s+efectivo|cash)\b/.test(norm)) {
+      const cashAccs = ownAccounts.filter((a) => a.account_type === "cash");
+      if (cashAccs.length === 1) return cashAccs[0];
+    }
+
+    return ownAccounts[0] || null;
+  };
+
+  // 1) Reembolso / devolución del tercero hacia una cuenta propia (Por cobrar -> Cuenta propia)
+  const isReimbursement =
+    /\b(me\s+devolvio|me\s+reembolso|me\s+transfirio|me\s+pago|me\s+paso|me\s+deposito|me\s+dio|me\s+envio|devolvio|reembolso\s+de|reembolso\s+por|me\s+sald[oó]|saldo\s+su\s+deuda)\b/.test(
+      norm
+    );
+  if (isReimbursement) {
+    const ownAcc = resolveOwnAccount();
+    if (!ownAcc) return null;
+    return {
+      from: matchedReceivable.account,
+      to: ownAcc,
+      direction: "reimbursement",
+    };
+  }
+
+  // 2) Gasto pagado por cuenta del tercero (Cuenta propia -> Por cobrar)
+  const escapedAlias = escapeRegex(matchedReceivable.alias);
+  const mentionsPaidForThirdParty =
+    !isGift &&
+    (new RegExp(
+      `(?:^|\\s)(?:por|para|a\\s+nombre\\s+de|de\\s+parte\\s+de|a\\s+cuenta\\s+de|a)\\s+(?:mi\\s+|el\\s+|la\\s+)?${escapedAlias}(?=$|[^a-z0-9])`,
+      "i"
+    ).test(norm) ||
+      /\b(por\s+cobrar|cuenta\s+de\s+terceros|preste|adelante|pague\s+por|compre\s+para)\b/.test(
+        norm
+      ));
+
+  if (mentionsPaidForThirdParty) {
+    const ownAcc = resolveOwnAccount();
+    if (!ownAcc) return null;
+    return {
+      from: ownAcc,
+      to: matchedReceivable.account,
+      direction: "paid_for_third_party",
+    };
+  }
+
+  return null;
+}
 
 // Busca una cuenta por ID exacto, nombre exacto normalizado o coincidencia parcial
 export function findAccountByReference(
@@ -715,6 +840,16 @@ function detectAccountsInText(
   if (options.defaultAccountHint) {
     const byHint = findAccountByReference(activeAccounts, options.defaultAccountHint);
     if (byHint) return { from: byHint, to: null, forced: false };
+  }
+
+  // Fallback por tipo mencionado explícitamente cuando existe una única cuenta de ese tipo
+  if (/\b(con\s+(?:la\s+|mi\s+)?tarjeta|en\s+(?:la\s+|mi\s+)?tarjeta)\b/.test(norm)) {
+    const cards = activeAccounts.filter((a) => a.account_type === "credit_card");
+    if (cards.length === 1) return { from: cards[0], to: null, forced: false };
+  }
+  if (/\b(en\s+efectivo|con\s+efectivo)\b/.test(norm)) {
+    const cashAccs = activeAccounts.filter((a) => a.account_type === "cash");
+    if (cashAccs.length === 1) return { from: cashAccs[0], to: null, forced: false };
   }
 
   return { from: null, to: null, forced: false };
@@ -1019,15 +1154,34 @@ function parseSingleClause(
   const amount = amtInfo.amount > 0 ? amtInfo.amount : inherited.amount || 0;
   const currency = amtInfo.amount > 0 ? amtInfo.currency : inherited.currency || catalog.baseCurrency;
 
-  const accInfo = detectAccountsInText(clause, catalog.accounts, {
+  const activeAccounts = catalog.accounts.filter((a) => !a.is_archived);
+  const receivableTransfer = detectReceivableTransfer(clause, activeAccounts, {
     defaultAccountHint: inherited.defaultAccountHint,
     forceAccountId: inherited.forceAccountId,
     forceAccount: inherited.forceAccount,
   });
-  const fromAccount = accInfo.from || inherited.account || catalog.accounts[0] || null;
-  const toAccount = accInfo.to;
 
-  const type = detectType(clause, Boolean(fromAccount && toAccount));
+  let fromAccount: Account | null = null;
+  let toAccount: Account | null = null;
+  let type: TransactionType;
+
+  if (receivableTransfer) {
+    fromAccount = receivableTransfer.from;
+    toAccount = receivableTransfer.to;
+    type = "transfer";
+  } else {
+    const accInfo = detectAccountsInText(clause, catalog.accounts, {
+      defaultAccountHint: inherited.defaultAccountHint,
+      forceAccountId: inherited.forceAccountId,
+      forceAccount: inherited.forceAccount,
+    });
+    const nonReceivableFallback =
+      activeAccounts.find((a) => a.account_type !== "receivable") || activeAccounts[0] || null;
+    fromAccount = accInfo.from || inherited.account || nonReceivableFallback;
+    toAccount = accInfo.to;
+    type = detectType(clause, Boolean(fromAccount && toAccount));
+  }
+
   const { category, subcategory } = detectCategory(
     inherited.fullContext ? `${clause} ${inherited.fullContext}` : clause,
     type,

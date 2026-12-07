@@ -5,7 +5,8 @@ import {
   parseNaturalLanguageTransaction,
   type ParserCatalog,
 } from "@/lib/ai-parser/natural-language";
-import type { Account } from "@/types/finance";
+import { computeAccountBreakdown } from "@/lib/utils/format";
+import type { Account, Transaction } from "@/types/finance";
 
 // Construye un catálogo realista que incluye las cuentas del usuario en producción
 function buildTestCatalog(): ParserCatalog {
@@ -197,5 +198,137 @@ describe("parseNaturalLanguageTransaction — regresión de casos habituales", (
     assert.equal(res.additional_movements.length, 1);
     assert.equal(res.additional_movements[0].type, "expense");
     assert.equal(res.additional_movements[0].amount, 5000);
+  });
+});
+
+describe("parseNaturalLanguageTransaction — cuentas 'receivable' (Por cobrar / Terceros)", () => {
+  const baseCatalog = buildTestCatalog();
+  const mamaReceivable: Account = {
+    id: "acc-receivable-mama",
+    user_id: "demo",
+    name: "Por cobrar - Mamá",
+    account_type: "receivable",
+    currency: "ARS",
+    initial_balance: 0,
+    current_balance: 0,
+    credit_limit: null,
+    closing_day: null,
+    due_day: null,
+    color: "#8b5cf6",
+    icon: "hand-coins",
+    is_archived: false,
+    include_in_net_worth: false,
+    created_at: new Date().toISOString(),
+  };
+  const eduReceivable: Account = {
+    ...mamaReceivable,
+    id: "acc-receivable-edu",
+    name: "Por cobrar - Edu",
+  };
+  const catalogWithReceivables: ParserCatalog = {
+    ...baseCatalog,
+    accounts: [
+      ...baseCatalog.accounts.filter((a) => a.account_type !== "credit_card"),
+      // Deja una única tarjeta de crédito para probar también "con la tarjeta"
+      baseCatalog.accounts.find((a) => a.id === "acc-paragonia-mc")!,
+      mamaReceivable,
+      eduReceivable,
+    ],
+  };
+
+  it("interpreta 'Pagué 50000 por mi mamá con la tarjeta' como transfer Tarjeta -> Por cobrar - Mamá", () => {
+    const res = parseNaturalLanguageTransaction(
+      "Pagué 50000 por mi mamá con la tarjeta",
+      catalogWithReceivables
+    );
+
+    assert.equal(res.primary.type, "transfer");
+    assert.equal(res.primary.amount, 50000);
+    assert.equal(res.primary.account_name, "Tarjeta Paragonia MasterdCard");
+    assert.equal(res.primary.to_account_name, "Por cobrar - Mamá");
+    assert.equal(res.primary.category_id, null);
+  });
+
+  it("interpreta 'Mi mamá me devolvió 50000 por Mercado Pago' como transfer Por cobrar - Mamá -> Mercado Pago", () => {
+    const res = parseNaturalLanguageTransaction(
+      "Mi mamá me devolvió 50000 por Mercado Pago",
+      catalogWithReceivables
+    );
+
+    assert.equal(res.primary.type, "transfer");
+    assert.equal(res.primary.amount, 50000);
+    assert.equal(res.primary.account_name, "Por cobrar - Mamá");
+    assert.equal(res.primary.to_account_name, "Mercado Pago");
+    assert.equal(res.primary.category_id, null);
+  });
+
+  it("no convierte un regalo ('regalo para Edu') en cuenta por cobrar aunque exista 'Por cobrar - Edu'", () => {
+    const res = parseNaturalLanguageTransaction(
+      "Ayer gasté 19900 en Uni*locas mayorista con Galicia por un regalo de ropa para Edu",
+      catalogWithReceivables
+    );
+
+    assert.equal(res.primary.type, "expense");
+    assert.equal(res.primary.account_name, "Banco Galicia");
+    assert.equal(res.primary.to_account_id, null);
+  });
+
+  it("cierra en saldo 0 al pagar por tercero y recibir el reembolso sin sumar ingresos ni gastos", () => {
+    const txs: Transaction[] = [
+      {
+        id: "tx-1",
+        user_id: "demo",
+        account_id: "acc-paragonia-mc",
+        to_account_id: "acc-receivable-mama",
+        category_id: null,
+        subcategory_id: null,
+        amount: 50000,
+        currency: "ARS",
+        exchange_rate_to_base: 1,
+        type: "transfer",
+        description: "Pagué 50000 por mi mamá con la tarjeta",
+        merchant: null,
+        notes: null,
+        transaction_date: new Date().toISOString(),
+        status: "posted",
+        linked_transaction_id: null,
+        source: "ai_api",
+        external_ref: null,
+        tag_ids: [],
+        created_at: new Date().toISOString(),
+      },
+      {
+        id: "tx-2",
+        user_id: "demo",
+        account_id: "acc-receivable-mama",
+        to_account_id: "acc-mp",
+        category_id: null,
+        subcategory_id: null,
+        amount: 50000,
+        currency: "ARS",
+        exchange_rate_to_base: 1,
+        type: "transfer",
+        description: "Mi mamá me devolvió 50000 por Mercado Pago",
+        merchant: null,
+        notes: null,
+        transaction_date: new Date().toISOString(),
+        status: "posted",
+        linked_transaction_id: null,
+        source: "ai_api",
+        external_ref: null,
+        tag_ids: [],
+        created_at: new Date().toISOString(),
+      },
+    ];
+
+    const pending = computeAccountBreakdown(mamaReceivable, [txs[0]]);
+    assert.equal(pending.computedBalance, 50000);
+    assert.equal(pending.income, 0);
+    assert.equal(pending.expense, 0);
+
+    const settled = computeAccountBreakdown(mamaReceivable, txs);
+    assert.equal(settled.computedBalance, 0);
+    assert.equal(settled.transferIn, 50000);
+    assert.equal(settled.transferOut, 50000);
   });
 });

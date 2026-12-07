@@ -47,6 +47,14 @@ export async function GET(request: NextRequest) {
       0
     );
 
+  // Suma consolidada de saldos pendientes por cobrar en cuentas 'receivable'
+  const totalReceivables = accounts
+    .filter((a) => a.account_type === "receivable")
+    .reduce(
+      (sum, a) => sum + Math.max(0, convertToBase(Number(a.current_balance), a.currency, baseCurrency, rates)),
+      0
+    );
+
   let totalIncome = 0;
   let totalExpense = 0;
   const byCategory: Record<string, { category_id: string | null; name: string; nature: string; total: number }> = {};
@@ -84,6 +92,7 @@ export async function GET(request: NextRequest) {
     period: { from: fromIso, to: toIso },
     base_currency: baseCurrency,
     net_worth: Math.round(netWorth * 100) / 100,
+    total_receivables: Math.round(totalReceivables * 100) / 100,
     total_income: Math.round(totalIncome * 100) / 100,
     total_expense: Math.round(totalExpense * 100) / 100,
     net_cashflow: Math.round((totalIncome - totalExpense) * 100) / 100,
@@ -95,6 +104,7 @@ export async function GET(request: NextRequest) {
       currency: a.currency,
       current_balance: Number(a.current_balance),
       credit_limit: a.credit_limit ? Number(a.credit_limit) : null,
+      include_in_net_worth: a.include_in_net_worth !== false,
     })),
     expenses_by_nature: byNature,
     expenses_by_category: Object.values(byCategory).sort((a, b) => b.total - a.total),

@@ -59,7 +59,7 @@ create table if not exists public.accounts (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users(id) on delete cascade,
   name text not null,
-  account_type text not null check (account_type in ('bank', 'wallet', 'cash', 'credit_card', 'investment', 'other')),
+  account_type text not null check (account_type in ('bank', 'wallet', 'cash', 'credit_card', 'investment', 'receivable', 'other')),
   currency text not null default 'ARS',
   initial_balance numeric(18, 2) not null default 0,
   current_balance numeric(18, 2) not null default 0,

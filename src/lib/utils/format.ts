@@ -152,6 +152,7 @@ export const ACCOUNT_TYPE_LABELS: Record<AccountType, string> = {
   cash: "Efectivo",
   credit_card: "Tarjeta de Crédito",
   investment: "Inversiones",
+  receivable: "Por cobrar / Terceros",
   other: "Otra cuenta",
 };
 

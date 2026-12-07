@@ -4,10 +4,12 @@ import React, { useMemo, useState } from "react";
 import { AlertTriangle, CheckCircle2, Trash2 } from "lucide-react";
 import { useFinance } from "@/context/FinanceContext";
 import { DebtsSection, GoalsSection, ShoppingListsSection } from "@/components/planning/DebtsGoalsShopping";
+import { LoanCalculator } from "@/components/tools/LoanCalculator";
+import { InstallmentsVsCashCard } from "@/components/tools/AdvancedFinancialTools";
 import { convertToBase, formatCurrency, formatDateInput, formatShortDate, getFinancialCycleRange } from "@/lib/utils/format";
 import type { RecurrenceFrequency, TransactionType } from "@/types/finance";
 
-type PlanTab = "budgets" | "planned" | "debts" | "goals" | "shopping";
+type PlanTab = "budgets" | "planned" | "debts" | "goals" | "shopping" | "loans" | "installments";
 
 export default function PlanningPage() {
   const { data, saveBudget, deleteBudget, savePlannedPayment, deletePlannedPayment, postPlannedPaymentNow } = useFinance();
@@ -52,7 +54,7 @@ export default function PlanningPage() {
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-bold tracking-tight">Planificación y Control</h1>
-        <p className="text-xs text-slate-400">Presupuestos, pagos recurrentes, deudas, metas de ahorro y listas de compras</p>
+        <p className="text-xs text-slate-400">Presupuestos, pagos recurrentes, deudas, metas, listas de compras, préstamos y comparador de cuotas</p>
       </div>
 
       <div className="flex flex-wrap gap-1.5 rounded-xl bg-slate-100 dark:bg-slate-900 p-1 text-xs">
@@ -63,6 +65,8 @@ export default function PlanningPage() {
             ["debts", "Deudas"],
             ["goals", "Metas"],
             ["shopping", "Listas de compras"],
+            ["loans", "Calculadora de Préstamos"],
+            ["installments", "Cuotas vs. Contado"],
           ] as const
         ).map(([id, label]) => (
           <button
@@ -275,6 +279,8 @@ export default function PlanningPage() {
       {tab === "debts" && <DebtsSection />}
       {tab === "goals" && <GoalsSection />}
       {tab === "shopping" && <ShoppingListsSection />}
+      {tab === "loans" && <LoanCalculator />}
+      {tab === "installments" && <InstallmentsVsCashCard />}
     </div>
   );
 }

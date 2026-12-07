@@ -2,9 +2,41 @@ import { NextResponse, type NextRequest } from "next/server";
 import { authenticateApiKey } from "@/lib/api/auth";
 import { parseNaturalLanguageTransaction } from "@/lib/ai-parser/natural-language";
 import { applyAutomationRules } from "@/lib/automation/rules-engine";
+import { formatCurrency, TX_TYPE_LABELS } from "@/lib/utils/format";
 import type { Account, AutomationRule, Category, Subcategory, Tag } from "@/types/finance";
 
-// POST /api/v1/ai/ingest - Ingesta inteligente desde texto natural para asistentes IA, bots o n8n/Make
+// Construye un resumen legible en español del movimiento interpretado o guardado
+function buildReadableSummary(
+  mov: {
+    type: "income" | "expense" | "transfer";
+    amount: number;
+    currency: string;
+    account_name: string | null;
+    to_account_name: string | null;
+    category_name: string | null;
+    subcategory_name: string | null;
+  },
+  dryRun: boolean,
+  updatedBalance?: { name: string; currency: string; current_balance: number } | null
+): string {
+  const prefix = dryRun ? "Simulación (dry_run):" : "Registrado:";
+  const tipo = TX_TYPE_LABELS[mov.type] || mov.type;
+  const monto = formatCurrency(mov.amount, mov.currency, false);
+  const cuenta =
+    mov.type === "transfer" && mov.to_account_name
+      ? `${mov.account_name || "Origen"} → ${mov.to_account_name}`
+      : mov.account_name || "Cuenta";
+  const cat =
+    mov.type !== "transfer" && mov.category_name
+      ? ` (${mov.category_name}${mov.subcategory_name ? ` › ${mov.subcategory_name}` : ""})`
+      : "";
+  const saldoTxt = updatedBalance
+    ? ` Nuevo saldo de ${updatedBalance.name}: ${formatCurrency(Number(updatedBalance.current_balance), updatedBalance.currency, false)}.`
+    : "";
+  return `${prefix} ${tipo} de ${monto} en ${cuenta}${cat}.${saldoTxt}`;
+}
+
+// POST /api/v1/ai/ingest - Ingesta inteligente desde texto natural en español para Google Antigravity, bots o n8n/Make
 export async function POST(request: NextRequest) {
   const auth = await authenticateApiKey(request, "ai:ingest");
   if (!auth.ok) return auth.response;
@@ -29,6 +61,7 @@ export async function POST(request: NextRequest) {
   const defaultAccount = typeof body.default_account === "string" ? body.default_account : undefined;
   const autoApplyRules = body.auto_apply_rules !== false;
   const dryRun = body.dry_run === true;
+  const overrideDate = typeof body.date === "string" && body.date.trim() ? new Date(body.date).toISOString() : null;
   const externalRef = typeof body.external_ref === "string" && body.external_ref.trim()
     ? body.external_ref.trim()
     : null;
@@ -43,6 +76,12 @@ export async function POST(request: NextRequest) {
       .maybeSingle();
 
     if (existing) {
+      const { data: accBal } = await supabase
+        .from("accounts")
+        .select("id, name, currency, current_balance")
+        .eq("id", existing.account_id)
+        .maybeSingle();
+
       await supabase.from("ai_ingestion_logs").insert({
         user_id: userId,
         api_key_id: apiKeyId,
@@ -56,7 +95,9 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({
         dry_run: false,
         idempotent: true,
+        summary: `Movimiento ya existente para external_ref="${externalRef}". No se creó un duplicado.`,
         transaction: existing,
+        account_balance: accBal,
       });
     }
   }
@@ -91,8 +132,9 @@ export async function POST(request: NextRequest) {
     defaultAccount
   );
 
-  // Aplica reglas automáticas sobre el movimiento principal y los adicionales
-  const movements = [parsed.primary, ...parsed.additional_movements].map((mov) => {
+  // Aplica fecha forzada (si se pasó en body) y reglas automáticas
+  const movements = [parsed.primary, ...parsed.additional_movements].map((rawMov) => {
+    const mov = overrideDate ? { ...rawMov, transaction_date: overrideDate } : rawMov;
     if (!autoApplyRules || !mov.account_id) {
       return { movement: mov, matchedRules: [] as string[] };
     }
@@ -115,11 +157,13 @@ export async function POST(request: NextRequest) {
     );
     const cat = categories.find((c) => c.id === res.candidate.category_id) || null;
     const sub = subcategories.find((s) => s.id === res.candidate.subcategory_id) || null;
+    const toAcc = accounts.find((a) => a.id === (res.candidate.to_account_id ?? mov.to_account_id)) || null;
     return {
       movement: {
         ...mov,
         type: res.candidate.type,
         to_account_id: res.candidate.to_account_id ?? mov.to_account_id,
+        to_account_name: toAcc?.name || mov.to_account_name,
         category_id: res.candidate.category_id ?? null,
         category_name: cat?.name || null,
         subcategory_id: res.candidate.subcategory_id ?? null,
@@ -147,6 +191,8 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({
       dry_run: true,
+      idempotent: false,
+      summary: buildReadableSummary(movements[0].movement, true),
       proposal: movements[0].movement,
       additional_proposals: movements.slice(1).map((m) => m.movement),
       matched_rules: movements.flatMap((m) => m.matchedRules),
@@ -154,7 +200,6 @@ export async function POST(request: NextRequest) {
     });
   }
 
-  // Validación antes de guardar
   if (movements[0].movement.amount <= 0 || !movements[0].movement.account_id) {
     const errMsg = parsed.warnings.join(" ") || "No se pudo interpretar monto o cuenta válida.";
     await supabase.from("ai_ingestion_logs").insert({
@@ -167,10 +212,15 @@ export async function POST(request: NextRequest) {
       status: "error",
       error_message: errMsg,
     });
-    return NextResponse.json({ error: "PARSE_INCOMPLETE", message: errMsg, proposal: movements[0].movement }, { status: 422 });
+    return NextResponse.json(
+      { error: "PARSE_INCOMPLETE", message: errMsg, proposal: movements[0].movement },
+      { status: 422 }
+    );
   }
 
   const createdTransactions = [];
+  const touchedAccountIds = new Set<string>();
+
   for (let idx = 0; idx < movements.length; idx++) {
     const { movement } = movements[idx];
     if (movement.amount <= 0 || !movement.account_id) continue;
@@ -212,6 +262,9 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "INSERT_FAILED", message: insertErr?.message }, { status: 500 });
     }
 
+    touchedAccountIds.add(inserted.account_id);
+    if (inserted.to_account_id) touchedAccountIds.add(inserted.to_account_id);
+
     if (movement.tag_ids.length > 0) {
       await supabase.from("transaction_tags").insert(
         movement.tag_ids.map((tid) => ({
@@ -226,11 +279,13 @@ export async function POST(request: NextRequest) {
   }
 
   const primaryCreated = createdTransactions[0];
-  const { data: updatedAccount } = await supabase
+  const { data: updatedAccounts } = await supabase
     .from("accounts")
     .select("id, name, currency, current_balance")
-    .eq("id", primaryCreated.account_id)
-    .single();
+    .in("id", Array.from(touchedAccountIds));
+
+  const primaryBalance =
+    (updatedAccounts || []).find((a) => a.id === primaryCreated.account_id) || null;
 
   await supabase.from("ai_ingestion_logs").insert({
     user_id: userId,
@@ -246,10 +301,14 @@ export async function POST(request: NextRequest) {
   return NextResponse.json(
     {
       dry_run: false,
+      idempotent: false,
+      summary: buildReadableSummary(movements[0].movement, false, primaryBalance),
+      proposal: movements[0].movement,
       transaction: primaryCreated,
       created_transactions: createdTransactions,
       matched_rules: movements.flatMap((m) => m.matchedRules),
-      account_balance: updatedAccount,
+      account_balance: primaryBalance,
+      account_balances: updatedAccounts || [],
       warnings: parsed.warnings,
     },
     { status: 201 }

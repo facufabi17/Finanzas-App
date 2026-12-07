@@ -571,23 +571,26 @@ function detectCategory(
 }
 
 function extractMerchant(clause: string, accountNames: string[]): string | null {
+  const genericWords = /^(un|una|unos|unas|el|la|los|las|mi|mis|su|sus|este|esta)\b/i;
   const patterns = [
-    /\ben\s+([A-Za-z0-9*._\-áéíóúñÁÉÍÓÚÑ]+(?:\s+[A-Za-z0-9*._\-áéíóúñÁÉÍÓÚÑ]+){0,3})/i,
-    /\ba\s+([A-ZÁÉÍÓÚÑ][a-záéíóúñ]+(?:\s+[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+)?)/,
-    /\bde\s+([A-ZÁÉÍÓÚÑ][a-záéíóúñ]+(?:\s+[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+)?)/,
+    /\ben\s+([A-Za-z0-9*._\-áéíóúñÁÉÍÓÚÑ]+(?:\s+[A-Za-z0-9*._\-áéíóúñÁÉÍÓÚÑ]+){0,3})/gi,
+    /\ba\s+([A-ZÁÉÍÓÚÑ][a-záéíóúñ]+(?:\s+[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+)?)/g,
+    /\bde\s+([A-ZÁÉÍÓÚÑ][a-záéíóúñ]+(?:\s+[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+)?)/g,
   ];
   const accNorms = accountNames.map(normalizeText);
 
   for (const pattern of patterns) {
-    const match = clause.match(pattern);
-    if (!match?.[1]) continue;
-    const candidate = match[1]
-      .replace(/\b(con|por|para|el|la|los|las|ayer|hoy|pesos|dolares)\b.*$/i, "")
-      .trim();
-    const candNorm = normalizeText(candidate);
-    if (!candidate || candidate.length < 2) continue;
-    if (accNorms.some((an) => an.includes(candNorm) || candNorm.includes(an))) continue;
-    return candidate;
+    for (const match of clause.matchAll(pattern)) {
+      if (!match?.[1]) continue;
+      const candidate = match[1]
+        .replace(/\b(con|por|para|en|el|la|los|las|ayer|hoy|pesos|dolares)\b.*$/i, "")
+        .trim();
+      const candNorm = normalizeText(candidate);
+      if (!candidate || candidate.length < 2) continue;
+      if (genericWords.test(candNorm)) continue;
+      if (accNorms.some((an) => an.includes(candNorm) || candNorm.includes(an))) continue;
+      return candidate;
+    }
   }
 
   return null;

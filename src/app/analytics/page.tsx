@@ -18,10 +18,11 @@ import {
 } from "recharts";
 import { useFinance } from "@/context/FinanceContext";
 import { CategoryIcon } from "@/components/ui/CategoryIcon";
+import { EmergencyFundCard, InstallmentsVsCashCard, NetWorthAndFxCard, Rule503020Card } from "@/components/tools/AdvancedFinancialTools";
 import { buildBalanceForecast } from "@/lib/automation/planned-engine";
 import { computeAccountBreakdown, convertToBase, formatCurrency, formatLocalMonthKey, round2 } from "@/lib/utils/format";
 
-type AnalyticsTab = "balance" | "cashflow" | "expenses" | "credit" | "forecast";
+type AnalyticsTab = "balance" | "cashflow" | "expenses" | "credit" | "forecast" | "health";
 type ExpenseGroupMode = "category" | "subcategory";
 
 export default function AnalyticsPage() {
@@ -165,6 +166,7 @@ export default function AnalyticsPage() {
             ["expenses", "Gastos"],
             ["credit", "Crédito y deudas"],
             ["forecast", "Perspectiva / Pronóstico"],
+            ["health", "Patrimonio, 50/30/20 & Emergencia"],
           ] as const
         ).map(([id, label]) => (
           <button
@@ -346,6 +348,15 @@ export default function AnalyticsPage() {
             <p className="text-2xl font-bold text-rose-400 mt-1">{formatCurrency(creditMetrics.activeBorrowed, baseCur, hide)}</p>
             <p className="text-[11px] text-slate-400 mt-1">Pendiente de pago</p>
           </div>
+        </div>
+      )}
+
+      {tab === "health" && (
+        <div className="space-y-5">
+          <NetWorthAndFxCard />
+          <Rule503020Card />
+          <EmergencyFundCard />
+          <InstallmentsVsCashCard />
         </div>
       )}
 

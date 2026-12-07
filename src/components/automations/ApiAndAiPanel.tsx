@@ -4,6 +4,7 @@ import React, { useState } from "react";
 import { Bot, Check, Code2, Copy, KeyRound, Play, ShieldAlert, Terminal, Trash2 } from "lucide-react";
 import { useFinance } from "@/context/FinanceContext";
 import { formatShortDate } from "@/lib/utils/format";
+import { AntigravityGuideCard } from "@/components/automations/AntigravityGuideCard";
 import type { ApiKeyScope } from "@/types/finance";
 
 const ALL_SCOPES: Array<{ id: ApiKeyScope; label: string }> = [
@@ -15,6 +16,7 @@ const ALL_SCOPES: Array<{ id: ApiKeyScope; label: string }> = [
 ];
 
 const AI_EXAMPLES = [
+  "Hoy gasté 5600 en un café en Mercado Pago",
   "Ayer gasté 19900 en Uni*locas mayorista con Galicia por un regalo de ropa para Edu",
   "Me transfirieron 5000 en Mercado Pago para comida del perro y se los pagué a Rodolfo",
   "Hoy pagué 64500 de supermercado Coto con Visa Galicia",
@@ -307,6 +309,8 @@ print(resp)`,
           ))}
         </div>
       </div>
+
+      <AntigravityGuideCard baseUrl={baseUrl} sampleKey={sampleKey} />
 
       {/* Ejemplos listos para copiar */}
       <div className="fp-card p-5 space-y-3">

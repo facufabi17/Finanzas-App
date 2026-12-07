@@ -8,12 +8,14 @@ import {
   FileSpreadsheet,
   Landmark,
   Plus,
+  Scale,
   Trash2,
   TrendingUp,
   Wallet,
 } from "lucide-react";
 import { useFinance } from "@/context/FinanceContext";
 import { CsvXlsxImporter } from "@/components/accounts/CsvXlsxImporter";
+import { BalanceReconciler } from "@/components/accounts/BalanceReconciler";
 import {
   ACCOUNT_TYPE_LABELS,
   computeAccountBreakdown,
@@ -25,7 +27,7 @@ import type { Account, AccountType, InvestmentHolding } from "@/types/finance";
 
 export default function AccountsPage() {
   const { data, saveAccount, deleteAccount, saveHolding, deleteHolding, openQuickAdd } = useFinance();
-  const [tab, setTab] = useState<"accounts" | "investments" | "import">("accounts");
+  const [tab, setTab] = useState<"accounts" | "investments" | "reconcile" | "import">("accounts");
 
   // Formulario crear / editar cuenta
   const [showAccForm, setShowAccForm] = useState(false);
@@ -191,6 +193,12 @@ export default function AccountsPage() {
           className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg font-semibold ${tab === "investments" ? "bg-emerald-500 text-slate-950" : "text-slate-400"}`}
         >
           <TrendingUp className="h-3.5 w-3.5" /> Inversiones ({data.holdings.length})
+        </button>
+        <button
+          onClick={() => setTab("reconcile")}
+          className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg font-semibold ${tab === "reconcile" ? "bg-emerald-500 text-slate-950" : "text-slate-400"}`}
+        >
+          <Scale className="h-3.5 w-3.5" /> Conciliar saldos
         </button>
         <button
           onClick={() => setTab("import")}
@@ -513,6 +521,7 @@ export default function AccountsPage() {
         </div>
       )}
 
+      {tab === "reconcile" && <BalanceReconciler />}
       {tab === "import" && <CsvXlsxImporter />}
     </div>
   );

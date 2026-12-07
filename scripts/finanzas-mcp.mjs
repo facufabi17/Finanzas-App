@@ -57,6 +57,17 @@ const TOOLS = [
           description:
             "Nombre o ID de cuenta opcional por defecto si el texto no menciona ninguna cuenta.",
         },
+        account_id: {
+          type: "string",
+          description:
+            "ID o nombre exacto de cuenta para forzar la cuenta origen sin inferir otra desde el texto (recomendado al cargar resúmenes de tarjeta o cuando ya se conoce con certeza la cuenta).",
+        },
+        force_account: {
+          type: "boolean",
+          description:
+            "Si es true y se pasa default_account o account_id, fuerza esa cuenta ignorando menciones ambiguas en el texto.",
+          default: false,
+        },
         external_ref: {
           type: "string",
           description:
@@ -178,6 +189,8 @@ async function handleToolCall(name, args = {}) {
         dry_run: Boolean(args.dry_run),
         auto_apply_rules: args.auto_apply_rules !== false,
         ...(args.default_account ? { default_account: String(args.default_account) } : {}),
+        ...(args.account_id ? { account_id: String(args.account_id) } : {}),
+        ...(args.force_account === true ? { force_account: true } : {}),
         ...(args.external_ref ? { external_ref: String(args.external_ref) } : {}),
         ...(args.date ? { date: String(args.date) } : {}),
       };

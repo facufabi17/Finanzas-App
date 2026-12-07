@@ -44,11 +44,18 @@ export interface ParsedAiIngestionResult {
   raw_text: string;
 }
 
+export interface ParseNaturalLanguageOptions {
+  defaultAccountHint?: string;
+  forceAccountId?: string;
+  forceAccount?: boolean;
+}
+
 interface SemanticRule {
   keywords: string[];
   categoryHints: string[];
   subHints: string[];
   flow?: "expense" | "income";
+  priorityBoost?: number;
 }
 
 // Diccionario semántico detallado alineado con las 11 categorías Wallet + Argentina/facultad/familia
@@ -324,21 +331,40 @@ const CATEGORY_KEYWORDS: SemanticRule[] = [
   // --- GASTOS FINANCIEROS ---
   {
     flow: "expense",
-    keywords: ["vep", "arca", "afip", "monotributo", "ingresos brutos", "iibb", "impuesto", "impuestos", "retencion", "patente"],
+    keywords: [
+      "vep",
+      "arca",
+      "afip",
+      "monotributo",
+      "ingresos brutos",
+      "iibb",
+      "percepcion",
+      "percepciones",
+      "impuesto pais",
+      "impuesto a los sellos",
+      "impuesto",
+      "impuestos",
+      "retencion",
+      "retenciones",
+      "patente",
+    ],
     categoryHints: ["gastos financieros", "financieros"],
     subHints: ["impuestos"],
+    priorityBoost: 25,
   },
   {
     flow: "expense",
     keywords: ["cuota prestamo", "prestamo", "intereses tarjeta", "interes tarjeta", "financiacion"],
     categoryHints: ["gastos financieros", "financieros"],
     subHints: ["prestamos, intereses", "prestamos"],
+    priorityBoost: 15,
   },
   {
     flow: "expense",
     keywords: ["comision", "mantenimiento cuenta", "mantenimiento tarjeta", "cargo bancario", "sellos"],
     categoryHints: ["gastos financieros", "financieros"],
     subHints: ["cargos, comisiones", "cargos"],
+    priorityBoost: 20,
   },
   {
     flow: "expense",
@@ -453,48 +479,249 @@ function extractAmountAndCurrency(
   return { amount: 0, currency };
 }
 
+// Escapa caracteres especiales de RegExp
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+// Busca una frase/palabra respetando límites de palabra estrictos (y excluyendo tokens de comercio con '*', ej. MERPAGO*...)
+function findAllWordBoundaryMatches(
+  haystack: string,
+  needle: string
+): Array<{ index: number; end: number }> {
+  const clean = needle.trim();
+  if (!clean) return [];
+  // Considera '*' parte de la palabra para no matchear "mercado", "pago" o "mp" dentro de "MERPAGO*..." o "MP*..."
+  const re = new RegExp(`(?:^|[^a-z0-9*])(${escapeRegex(clean)})(?=$|[^a-z0-9*])`, "gi");
+  const results: Array<{ index: number; end: number }> = [];
+  for (const m of haystack.matchAll(re)) {
+    if (m.index === undefined || !m[1]) continue;
+    const prefixLen = m[0].length - m[1].length;
+    const start = m.index + prefixLen;
+    results.push({ index: start, end: start + m[1].length });
+  }
+  return results;
+}
+
+// Determina si una posición del texto está dentro de paréntesis (ej. "(Spotify)" o "(comp. 946622)")
+function isInsideParentheses(text: string, pos: number): boolean {
+  let depth = 0;
+  for (let i = 0; i < pos && i < text.length; i++) {
+    if (text[i] === "(") depth++;
+    else if (text[i] === ")" && depth > 0) depth--;
+  }
+  return depth > 0;
+}
+
+// Remueve el contenido entre paréntesis para evaluar contexto principal
+function stripParentheticals(text: string): string {
+  return text.replace(/\([^)]*\)/g, " ").replace(/\s+/g, " ").trim();
+}
+
+// Elimina las directivas finales de "Categoría ..., subcategoría ..." para evitar contaminar detección de cuentas o comercio
+function stripCategoryDirectives(text: string): string {
+  return text
+    .replace(
+      /(?:[.,;]\s*|\s+)(?:categoria|categoría|subcategoria|subcategoría)\s*[:\-]?\s*.*$/i,
+      ""
+    )
+    .trim();
+}
+
+// Palabras demasiado genéricas que NO deben identificar una cuenta por sí solas
+const GENERIC_ACCOUNT_TOKENS = new Set([
+  "banco",
+  "tarjeta",
+  "cuenta",
+  "caja",
+  "billetera",
+  "virtual",
+  "efectivo",
+  "pago",
+  "pagos",
+  "mercado",
+  "credito",
+  "debito",
+  "ahorro",
+  "corriente",
+  "pesos",
+  "dolares",
+  "mastercard",
+  "masterdcard",
+  "visa",
+  "amex",
+  "personal",
+  "principal",
+]);
+
+// Busca una cuenta por ID exacto, nombre exacto normalizado o coincidencia parcial
+export function findAccountByReference(
+  accounts: Account[],
+  ref?: string | null
+): Account | null {
+  if (!ref || !ref.trim()) return null;
+  const activeAccounts = accounts.filter((a) => !a.is_archived);
+  const trimmed = ref.trim();
+  const byId = activeAccounts.find((a) => a.id === trimmed);
+  if (byId) return byId;
+
+  const refNorm = normalizeText(trimmed);
+  const byExact = activeAccounts.find((a) => normalizeText(a.name) === refNorm);
+  if (byExact) return byExact;
+
+  const byContains = activeAccounts.find((a) => {
+    const accNorm = normalizeText(a.name);
+    return accNorm.includes(refNorm) || refNorm.includes(accNorm);
+  });
+  return byContains || null;
+}
+
+// Evalúa preposiciones inmediatamente anteriores a una coincidencia de cuenta para dar mayor puntaje a medios de pago
+function getAccountPrepositionBonus(normText: string, matchStart: number): number {
+  const before = normText.slice(Math.max(0, matchStart - 24), matchStart);
+  if (/(?:^|\s)(?:con|usando|desde|mediante|via|en\s+cuenta|en\s+tarjeta|con\s+tarjeta|de\s+cuenta|a\s+cuenta)\s+(?:la\s+|el\s+|mi\s+)?$/i.test(before)) {
+    return 35;
+  }
+  if (/(?:^|\s)(?:en|de|a|hacia|por)\s+(?:la\s+|el\s+|mi\s+)?$/i.test(before)) {
+    return 15;
+  }
+  return 0;
+}
+
+interface ScoredAccountMatch {
+  account: Account;
+  score: number;
+  index: number;
+  matchKind: "exact_name" | "multi_token" | "distinctive_token" | "alias";
+}
+
 function detectAccountsInText(
   clause: string,
   accounts: Account[],
-  defaultAccountHint?: string
-): { from: Account | null; to: Account | null } {
-  const norm = normalizeText(clause);
+  options: ParseNaturalLanguageOptions = {}
+): { from: Account | null; to: Account | null; forced: boolean } {
   const activeAccounts = accounts.filter((a) => !a.is_archived);
 
-  const matches: Array<{ account: Account; index: number }> = [];
+  // 1. Cuenta forzada explícitamente por el caller (account_id o force_account=true + default_account)
+  if (options.forceAccountId) {
+    const forcedAcc = findAccountByReference(activeAccounts, options.forceAccountId);
+    if (forcedAcc) return { from: forcedAcc, to: null, forced: true };
+  }
+  if (options.forceAccount && options.defaultAccountHint) {
+    const forcedAcc = findAccountByReference(activeAccounts, options.defaultAccountHint);
+    if (forcedAcc) return { from: forcedAcc, to: null, forced: true };
+  }
+
+  // Limpia posibles sufijos de categoría ("Categoría ...") para no confundir cuentas con categorías
+  const cleanedClause = stripCategoryDirectives(clause);
+  const norm = normalizeText(cleanedClause);
+  // Quita tokens de comercio con asterisco (ej. "MERPAGO*RUBENDARIOMOR", "UNI*LOCAS") para evitar falsos positivos
+  const normWithoutAsteriskMerchants = norm.replace(/[a-z0-9]+\*[a-z0-9._-]*/gi, " ");
+
+  const scoredMatches: ScoredAccountMatch[] = [];
+
   for (const acc of activeAccounts) {
     const accNorm = normalizeText(acc.name);
-    const shortTokens = accNorm.split(/\s+/).filter((t) => t.length >= 4);
-    let idx = norm.indexOf(accNorm);
-    if (idx === -1) {
-      for (const tok of shortTokens) {
-        const ti = norm.indexOf(tok);
-        if (ti !== -1) {
-          idx = ti;
-          break;
+    if (!accNorm) continue;
+
+    const candidatesForAcc: ScoredAccountMatch[] = [];
+    const consider = (
+      hits: Array<{ index: number; end: number }>,
+      baseScore: number,
+      matchKind: ScoredAccountMatch["matchKind"]
+    ) => {
+      for (const h of hits) {
+        const prepBonus = getAccountPrepositionBonus(normWithoutAsteriskMerchants, h.index);
+        const parenPenalty = isInsideParentheses(normWithoutAsteriskMerchants, h.index) ? -30 : 0;
+        const total = baseScore + prepBonus + parenPenalty;
+        candidatesForAcc.push({ account: acc, score: total, index: h.index, matchKind });
+      }
+    };
+
+    // a) Coincidencia exacta del nombre completo de la cuenta con límites de palabra
+    const exactHits = findAllWordBoundaryMatches(normWithoutAsteriskMerchants, accNorm);
+    if (exactHits.length > 0) {
+      consider(exactHits, 100 + Math.min(25, accNorm.length), "exact_name");
+    }
+
+    // b) Coincidencias de sub-frases de 2+ palabras consecutivas del nombre (ej. "paragonia masterdcard")
+    const words = accNorm.split(/\s+/).filter(Boolean);
+    if (words.length >= 2) {
+      for (let len = words.length - 1; len >= 2; len--) {
+        for (let start = 0; start <= words.length - len; start++) {
+          const phrase = words.slice(start, start + len).join(" ");
+          const phraseHits = findAllWordBoundaryMatches(normWithoutAsteriskMerchants, phrase);
+          if (phraseHits.length > 0) {
+            consider(phraseHits, 75 + Math.min(15, phrase.length), "multi_token");
+          }
         }
       }
     }
-    if (idx !== -1) matches.push({ account: acc, index: idx });
-  }
 
-  matches.sort((a, b) => a.index - b.index);
-  if (matches.length >= 2) return { from: matches[0].account, to: matches[1].account };
-  if (matches.length === 1) return { from: matches[0].account, to: null };
+    // c) Alias explícito de billeteras muy comunes (ej. "mp" solo como palabra aislada para "Mercado Pago")
+    if (accNorm === "mercado pago") {
+      const mpHits = findAllWordBoundaryMatches(normWithoutAsteriskMerchants, "mp");
+      if (mpHits.length > 0) {
+        consider(mpHits, 60, "alias");
+      }
+    }
 
-  if (defaultAccountHint) {
-    const hintNorm = normalizeText(defaultAccountHint);
-    const byHint = activeAccounts.find(
-      (a) => a.id === defaultAccountHint || normalizeText(a.name).includes(hintNorm)
+    // d) Tokens distintivos individuales (longitud >= 4, excluyendo palabras genéricas como "mercado", "pago", "banco", "tarjeta")
+    const distinctiveTokens = words.filter(
+      (t) => t.length >= 4 && !GENERIC_ACCOUNT_TOKENS.has(t)
     );
-    if (byHint) return { from: byHint, to: null };
+    for (const tok of distinctiveTokens) {
+      const tokHits = findAllWordBoundaryMatches(normWithoutAsteriskMerchants, tok);
+      if (tokHits.length > 0) {
+        consider(tokHits, 45 + Math.min(10, tok.length), "distinctive_token");
+      }
+    }
+
+    if (candidatesForAcc.length > 0) {
+      candidatesForAcc.sort((a, b) => b.score - a.score || a.index - b.index);
+      if (candidatesForAcc[0].score > 0) {
+        scoredMatches.push(candidatesForAcc[0]);
+      }
+    }
   }
 
-  return { from: null, to: null };
+  // Detecta si la oración describe explícitamente una transferencia entre 2 cuentas propias
+  const hasTransferIntent = /\b(pase|transferi|movi|envie|traspase|entre cuentas)\b/.test(norm) ||
+    /\bde\s+.+\s+(?:a|hacia)\s+.+/.test(norm);
+
+  if (scoredMatches.length >= 2 && hasTransferIntent) {
+    // Toma las 2 cuentas mejor puntuadas y las ordena por posición de aparición (origen -> destino)
+    const topTwo = [...scoredMatches]
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 2)
+      .sort((a, b) => a.index - b.index);
+    return { from: topTwo[0].account, to: topTwo[1].account, forced: false };
+  }
+
+  if (scoredMatches.length >= 1) {
+    scoredMatches.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      return a.index - b.index;
+    });
+    const best = scoredMatches[0];
+    // Si hay empate o el match fue muy débil (<= 30) y existe defaultAccountHint válido, priorizar defaultAccountHint
+    if (best.score <= 30 && options.defaultAccountHint) {
+      const byHint = findAccountByReference(activeAccounts, options.defaultAccountHint);
+      if (byHint) return { from: byHint, to: null, forced: false };
+    }
+    return { from: best.account, to: null, forced: false };
+  }
+
+  if (options.defaultAccountHint) {
+    const byHint = findAccountByReference(activeAccounts, options.defaultAccountHint);
+    if (byHint) return { from: byHint, to: null, forced: false };
+  }
+
+  return { from: null, to: null, forced: false };
 }
 
 function detectType(clause: string, hasTwoOwnAccounts: boolean): TransactionType {
-  const norm = normalizeText(clause);
+  const norm = normalizeText(stripCategoryDirectives(clause));
 
   if (hasTwoOwnAccounts && /\b(pase|transferi|movi|envie|traspase|de .* a .*)\b/.test(norm)) {
     return "transfer";
@@ -512,6 +739,116 @@ function detectType(clause: string, hasTwoOwnAccounts: boolean): TransactionType
   return "expense";
 }
 
+// Busca la mejor categoría/subcategoría cuando el texto las nombra explícitamente
+// (ej. "Categoría Gastos financieros, subcategoría Impuestos" o "Categoría: Comida y bebidas > Comestibles")
+function matchCategoryName(fragment: string, eligible: Category[]): Category | null {
+  const fragNorm = normalizeText(fragment).replace(/[.,;:]+$/g, "").trim();
+  if (!fragNorm) return null;
+
+  // 1) Coincidencia exacta
+  const exact = eligible.find((c) => normalizeText(c.name) === fragNorm);
+  if (exact) return exact;
+
+  // 2) Coincidencia donde el fragmento contiene el nombre completo de la categoría (prioriza la más larga)
+  const contained = eligible
+    .filter((c) => {
+      const cn = normalizeText(c.name);
+      return cn.length >= 3 && findAllWordBoundaryMatches(fragNorm, cn).length > 0;
+    })
+    .sort((a, b) => b.name.length - a.name.length);
+  if (contained.length > 0) return contained[0];
+
+  // 3) Coincidencia parcial (ej. "Comida" -> "Comida y bebidas")
+  const partial = eligible.find((c) => normalizeText(c.name).includes(fragNorm));
+  return partial || null;
+}
+
+function matchSubcategoryName(
+  fragment: string,
+  subcategories: Subcategory[],
+  eligibleCategoryIds: Set<string>,
+  preferredCategoryId?: string | null
+): Subcategory | null {
+  const fragNorm = normalizeText(fragment).replace(/[.,;:]+$/g, "").trim();
+  if (!fragNorm) return null;
+
+  const pool = subcategories.filter(
+    (s) => !s.is_hidden && eligibleCategoryIds.has(s.category_id)
+  );
+  const preferredPool = preferredCategoryId
+    ? pool.filter((s) => s.category_id === preferredCategoryId)
+    : pool;
+
+  const searchIn = (list: Subcategory[]): Subcategory | null => {
+    // 1) Exacta
+    const exact = list.find((s) => normalizeText(s.name) === fragNorm);
+    if (exact) return exact;
+
+    // 2) Alguna parte separada por coma o barra coincide exactamente o con límite de palabra
+    const byPart = list.find((s) => {
+      const sn = normalizeText(s.name);
+      const parts = sn.split(/[,/]+/).map((p) => p.trim()).filter(Boolean);
+      return (
+        parts.some((p) => p === fragNorm) ||
+        findAllWordBoundaryMatches(fragNorm, sn).length > 0 ||
+        findAllWordBoundaryMatches(sn, fragNorm).length > 0
+      );
+    });
+    if (byPart) return byPart;
+
+    // 3) Inclusión
+    const inc = list.find((s) => normalizeText(s.name).includes(fragNorm));
+    return inc || null;
+  };
+
+  return searchIn(preferredPool) || (preferredCategoryId ? searchIn(pool) : null);
+}
+
+function extractExplicitCategoryDirective(
+  clause: string,
+  eligible: Category[],
+  subcategories: Subcategory[]
+): { category: Category; subcategory: Subcategory | null } | null {
+  const norm = normalizeText(clause);
+  const eligibleIds = new Set(eligible.map((c) => c.id));
+
+  // Extrae el bloque tras "categoria[: ]" (deteniéndose ante "subcategoria", punto o fin)
+  const catMatch = norm.match(
+    /(?:^|[^a-z0-9])(?:categoria|cat)\s*[:\-]?\s*([^.;\n]+?)(?=(?:\s*[,;/›>-]\s*|\s+)subcategoria\b|[.;\n]|$)/i
+  );
+  // Extrae el bloque tras "subcategoria[: ]" (deteniéndose ante punto o fin)
+  const subMatch = norm.match(
+    /(?:^|[^a-z0-9])(?:subcategoria|subcat)\s*[:\-]?\s*([^.;\n]+)/i
+  );
+
+  // También soporta formato "Categoría Comida y bebidas › Comestibles" o "Categoría Comida y bebidas > Comestibles"
+  let catText = catMatch?.[1]?.trim() || "";
+  let subText = subMatch?.[1]?.trim() || "";
+
+  if (catText && !subText && /[›>\/]/.test(catText)) {
+    const parts = catText.split(/[›>\/]/).map((p) => p.trim()).filter(Boolean);
+    if (parts.length >= 2) {
+      catText = parts[0];
+      subText = parts[1];
+    }
+  }
+
+  let matchedCat = catText ? matchCategoryName(catText, eligible) : null;
+  let matchedSub = subText
+    ? matchSubcategoryName(subText, subcategories, eligibleIds, matchedCat?.id || null)
+    : null;
+
+  // Si solo se indicó subcategoría explícita, deducir la categoría padre
+  if (!matchedCat && matchedSub) {
+    matchedCat = eligible.find((c) => c.id === matchedSub!.category_id) || null;
+  }
+
+  if (matchedCat) {
+    return { category: matchedCat, subcategory: matchedSub };
+  }
+  return null;
+}
+
 function detectCategory(
   clause: string,
   type: TransactionType,
@@ -520,57 +857,112 @@ function detectCategory(
 ): { category: Category | null; subcategory: Subcategory | null } {
   if (type === "transfer") return { category: null, subcategory: null };
 
-  const norm = normalizeText(clause);
   const eligible = categories.filter(
     (c) => !c.is_hidden && (c.flow_type === "both" || c.flow_type === type)
   );
+  if (eligible.length === 0) return { category: null, subcategory: null };
 
-  // 1. Coincidencia semántica priorizada (captura subcategorías específicas como "maqueta", "café", "perro", "VEP", "micro", "beca")
+  // 1. PRIORIDAD MÁXIMA: Categoría y/o subcategoría declarada explícitamente en el texto
+  const explicit = extractExplicitCategoryDirective(clause, eligible, subcategories);
+  if (explicit) return explicit;
+
+  const norm = normalizeText(clause);
+  const normOutsideParens = normalizeText(stripParentheticals(clause));
+
+  // 2. Coincidencia semántica con scoring (prioriza matches fuera de paréntesis y reglas de impuestos/cargos financieros)
+  let bestSemantic: {
+    category: Category;
+    subcategory: Subcategory | null;
+    score: number;
+    position: number;
+  } | null = null;
+
   for (const rule of CATEGORY_KEYWORDS) {
     if (rule.flow && rule.flow !== type) continue;
-    const hit = rule.keywords.some((kw) => {
-      const escaped = kw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      return new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`).test(norm);
-    });
-    if (!hit) continue;
+
+    let bestKwScore = 0;
+    let bestKwPos = Number.MAX_SAFE_INTEGER;
+
+    for (const kw of rule.keywords) {
+      const outsideHits = findAllWordBoundaryMatches(normOutsideParens, kw);
+      if (outsideHits.length > 0) {
+        const score = 50 + (rule.priorityBoost || 0) + Math.min(15, kw.length);
+        if (score > bestKwScore) {
+          bestKwScore = score;
+          bestKwPos = outsideHits[0].index;
+        }
+        continue;
+      }
+
+      const insideHits = findAllWordBoundaryMatches(norm, kw);
+      if (insideHits.length > 0) {
+        // Menor peso cuando solo aparece dentro de paréntesis (ej. "(Spotify)" en una percepción de IIBB)
+        const score = 20 + Math.min(10, kw.length);
+        if (score > bestKwScore) {
+          bestKwScore = score;
+          bestKwPos = insideHits[0].index;
+        }
+      }
+    }
+
+    if (bestKwScore <= 0) continue;
 
     const cat = eligible.find((c) =>
       rule.categoryHints.some((hint) => normalizeText(c.name).includes(hint))
     );
-    if (cat) {
-      const sub =
-        subcategories.find(
-          (s) =>
-            s.category_id === cat.id &&
-            !s.is_hidden &&
-            rule.subHints.some((sh) => normalizeText(s.name).includes(sh))
-        ) || null;
-      return { category: cat, subcategory: sub };
+    if (!cat) continue;
+
+    const sub =
+      subcategories.find(
+        (s) =>
+          s.category_id === cat.id &&
+          !s.is_hidden &&
+          rule.subHints.some((sh) => normalizeText(s.name).includes(sh))
+      ) || null;
+
+    if (
+      !bestSemantic ||
+      bestKwScore > bestSemantic.score ||
+      (bestKwScore === bestSemantic.score && bestKwPos < bestSemantic.position)
+    ) {
+      bestSemantic = {
+        category: cat,
+        subcategory: sub,
+        score: bestKwScore,
+        position: bestKwPos,
+      };
     }
   }
 
-  // 2. Coincidencia directa por nombre de subcategoría en el catálogo
+  if (bestSemantic) {
+    return { category: bestSemantic.category, subcategory: bestSemantic.subcategory };
+  }
+
+  // 3. Coincidencia directa por nombre de subcategoría en el catálogo (con límites de palabra)
   for (const sub of subcategories) {
     if (sub.is_hidden) continue;
     const subNorm = normalizeText(sub.name);
     const parent = eligible.find((c) => c.id === sub.category_id);
     if (!parent) continue;
     const subParts = subNorm.split(/[,/]+/).map((p) => p.trim()).filter((p) => p.length >= 4);
-    if (subParts.some((p) => norm.includes(p))) {
+    if (subParts.some((p) => findAllWordBoundaryMatches(norm, p).length > 0)) {
       return { category: parent, subcategory: sub };
     }
   }
 
-  // 3. Coincidencia directa por nombre de categoría principal
+  // 4. Coincidencia directa por nombre de categoría principal (con límites de palabra)
   for (const cat of eligible) {
     const words = normalizeText(cat.name).split(/[\s,]+/).filter((w) => w.length >= 4);
-    if (words.some((w) => norm.includes(w))) return { category: cat, subcategory: null };
+    if (words.some((w) => findAllWordBoundaryMatches(norm, w).length > 0)) {
+      return { category: cat, subcategory: null };
+    }
   }
 
   return { category: eligible[0] || null, subcategory: null };
 }
 
 function extractMerchant(clause: string, accountNames: string[]): string | null {
+  const cleanedClause = stripCategoryDirectives(clause);
   const genericWords = /^(un|una|unos|unas|el|la|los|las|mi|mis|su|sus|este|esta)\b/i;
   const patterns = [
     /\ben\s+([A-Za-z0-9*._\-áéíóúñÁÉÍÓÚÑ]+(?:\s+[A-Za-z0-9*._\-áéíóúñÁÉÍÓÚÑ]+){0,3})/gi,
@@ -580,10 +972,10 @@ function extractMerchant(clause: string, accountNames: string[]): string | null 
   const accNorms = accountNames.map(normalizeText);
 
   for (const pattern of patterns) {
-    for (const match of clause.matchAll(pattern)) {
+    for (const match of cleanedClause.matchAll(pattern)) {
       if (!match?.[1]) continue;
       const candidate = match[1]
-        .replace(/\b(con|por|para|en|el|la|los|las|ayer|hoy|pesos|dolares)\b.*$/i, "")
+        .replace(/\b(con|por|para|en|el|la|los|las|ayer|hoy|pesos|dolares|ars|usd)\b.*$/i, "")
         .trim();
       const candNorm = normalizeText(candidate);
       if (!candidate || candidate.length < 2) continue;
@@ -600,7 +992,7 @@ function detectTags(clause: string, tags: Tag[]): Tag[] {
   const norm = normalizeText(clause);
   return tags.filter((tag) => {
     const tn = normalizeText(tag.name);
-    return tn && norm.includes(tn);
+    return tn && findAllWordBoundaryMatches(norm, tn).length > 0;
   });
 }
 
@@ -613,6 +1005,8 @@ function parseSingleClause(
     dateIso?: string;
     account?: Account | null;
     defaultAccountHint?: string;
+    forceAccountId?: string;
+    forceAccount?: boolean;
     fullContext?: string;
   } = {}
 ): ParsedAiMovement {
@@ -625,7 +1019,11 @@ function parseSingleClause(
   const amount = amtInfo.amount > 0 ? amtInfo.amount : inherited.amount || 0;
   const currency = amtInfo.amount > 0 ? amtInfo.currency : inherited.currency || catalog.baseCurrency;
 
-  const accInfo = detectAccountsInText(clause, catalog.accounts, inherited.defaultAccountHint);
+  const accInfo = detectAccountsInText(clause, catalog.accounts, {
+    defaultAccountHint: inherited.defaultAccountHint,
+    forceAccountId: inherited.forceAccountId,
+    forceAccount: inherited.forceAccount,
+  });
   const fromAccount = accInfo.from || inherited.account || catalog.accounts[0] || null;
   const toAccount = accInfo.to;
 
@@ -673,8 +1071,13 @@ function parseSingleClause(
 export function parseNaturalLanguageTransaction(
   text: string,
   catalog: ParserCatalog,
-  defaultAccountHint?: string
+  defaultAccountOrOptions?: string | ParseNaturalLanguageOptions
 ): ParsedAiIngestionResult {
+  const options: ParseNaturalLanguageOptions =
+    typeof defaultAccountOrOptions === "string"
+      ? { defaultAccountHint: defaultAccountOrOptions }
+      : defaultAccountOrOptions || {};
+
   const warnings: string[] = [];
   const raw = text.trim();
 
@@ -684,7 +1087,7 @@ export function parseNaturalLanguageTransaction(
   );
 
   if (compoundSplit.length > 1) {
-    const first = parseSingleClause(compoundSplit[0], catalog, { defaultAccountHint });
+    const first = parseSingleClause(compoundSplit[0], catalog, options);
     const firstAccount = catalog.accounts.find((a) => a.id === first.account_id) || null;
     const additional = compoundSplit.slice(1).map((part) =>
       parseSingleClause(part, catalog, {
@@ -692,7 +1095,9 @@ export function parseNaturalLanguageTransaction(
         currency: first.currency,
         dateIso: first.transaction_date,
         account: firstAccount,
-        defaultAccountHint,
+        defaultAccountHint: options.defaultAccountHint,
+        forceAccountId: options.forceAccountId,
+        forceAccount: options.forceAccount,
         fullContext: compoundSplit[0],
       })
     );
@@ -701,7 +1106,7 @@ export function parseNaturalLanguageTransaction(
     return { primary: first, additional_movements: additional, warnings, raw_text: raw };
   }
 
-  const primary = parseSingleClause(raw, catalog, { defaultAccountHint });
+  const primary = parseSingleClause(raw, catalog, options);
   if (primary.amount <= 0) warnings.push("No se pudo extraer un monto numérico válido del texto.");
   if (!primary.account_id) warnings.push("No se encontró una cuenta activa para asociar el movimiento.");
 

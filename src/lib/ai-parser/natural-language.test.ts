@@ -1,0 +1,201 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { createDemoDataset } from "@/lib/demo-seed";
+import {
+  parseNaturalLanguageTransaction,
+  type ParserCatalog,
+} from "@/lib/ai-parser/natural-language";
+import type { Account } from "@/types/finance";
+
+// Construye un catálogo realista que incluye las cuentas del usuario en producción
+function buildTestCatalog(): ParserCatalog {
+  const demo = createDemoDataset();
+  const patagoniaCard: Account = {
+    id: "acc-paragonia-mc",
+    user_id: demo.profile.id,
+    name: "Tarjeta Paragonia MasterdCard",
+    account_type: "credit_card",
+    currency: "ARS",
+    initial_balance: 0,
+    current_balance: 0,
+    credit_limit: 2000000,
+    closing_day: 25,
+    due_day: 5,
+    color: "#6366f1",
+    icon: "credit-card",
+    is_archived: false,
+    include_in_net_worth: true,
+    created_at: new Date().toISOString(),
+  };
+
+  return {
+    accounts: [...demo.accounts, patagoniaCard],
+    categories: demo.categories,
+    subcategories: demo.subcategories,
+    tags: demo.tags,
+    baseCurrency: "ARS",
+    timezone: "America/Argentina/Buenos_Aires",
+  };
+}
+
+describe("parseNaturalLanguageTransaction — detección de cuentas sin falsos positivos", () => {
+  const catalog = buildTestCatalog();
+
+  it("no confunde 'supermercado' ni 'comp.' con 'Mercado Pago' y elige 'Tarjeta Paragonia MasterdCard'", () => {
+    const res = parseNaturalLanguageTransaction(
+      "Pagué 4200 ARS en supermercado SUPERSAPO (comp. 946622) con Tarjeta Paragonia MasterdCard. Categoría Comida y bebidas, subcategoría Comestibles.",
+      catalog,
+      "Tarjeta Paragonia MasterdCard"
+    );
+
+    assert.equal(res.primary.type, "expense");
+    assert.equal(res.primary.amount, 4200);
+    assert.equal(res.primary.currency, "ARS");
+    assert.equal(res.primary.account_name, "Tarjeta Paragonia MasterdCard");
+    assert.equal(res.primary.account_id, "acc-paragonia-mc");
+    assert.equal(res.primary.category_name, "Comida y bebidas");
+    assert.equal(res.primary.subcategory_name, "Comestibles");
+  });
+
+  it("funciona igual sin default_account cuando el nombre de la cuenta está en el texto", () => {
+    const res = parseNaturalLanguageTransaction(
+      "Pagué 4200 ARS en supermercado SUPERSAPO (comp. 946622) con Tarjeta Paragonia MasterdCard.",
+      catalog
+    );
+
+    assert.equal(res.primary.account_name, "Tarjeta Paragonia MasterdCard");
+    assert.equal(res.primary.category_name, "Comida y bebidas");
+    assert.equal(res.primary.subcategory_name, "Comestibles");
+  });
+
+  it("no confunde comercio 'MERPAGO*RUBENDARIOMOR' con la cuenta 'Mercado Pago'", () => {
+    const withExplicitCard = parseNaturalLanguageTransaction(
+      "Pagué 8500 ARS en MERPAGO*RUBENDARIOMOR con Tarjeta Paragonia MasterdCard",
+      catalog
+    );
+    assert.equal(withExplicitCard.primary.account_name, "Tarjeta Paragonia MasterdCard");
+    assert.equal(withExplicitCard.primary.amount, 8500);
+
+    const withDefaultOnly = parseNaturalLanguageTransaction(
+      "Gasto de 15000 ARS en MERPAGO*RUBENDARIOMOR",
+      catalog,
+      "Tarjeta Paragonia MasterdCard"
+    );
+    assert.equal(withDefaultOnly.primary.account_name, "Tarjeta Paragonia MasterdCard");
+    assert.equal(withDefaultOnly.primary.amount, 15000);
+  });
+
+  it("respeta forceAccountId y forceAccount por encima de cualquier mención en el texto", () => {
+    const resById = parseNaturalLanguageTransaction(
+      "Pagué 5000 en Mercado Pago por cuotas",
+      catalog,
+      { forceAccountId: "acc-paragonia-mc" }
+    );
+    assert.equal(resById.primary.account_id, "acc-paragonia-mc");
+
+    const resByFlag = parseNaturalLanguageTransaction(
+      "Pagué 5000 en Mercado Pago por cuotas",
+      catalog,
+      { defaultAccountHint: "Tarjeta Paragonia MasterdCard", forceAccount: true }
+    );
+    assert.equal(resByFlag.primary.account_name, "Tarjeta Paragonia MasterdCard");
+  });
+});
+
+describe("parseNaturalLanguageTransaction — prioridad de categorías explícitas vs keywords", () => {
+  const catalog = buildTestCatalog();
+
+  it("prioriza categoría y subcategoría explícitas sobre '(Spotify)' en impuestos IIBB", () => {
+    const res = parseNaturalLanguageTransaction(
+      "Gasto de 126.44 ARS por IIBB Percepción Chaco 5.50% (Spotify) en Tarjeta Paragonia MasterdCard. Categoría Gastos financieros, subcategoría Impuestos.",
+      catalog
+    );
+
+    assert.equal(res.primary.type, "expense");
+    assert.equal(res.primary.amount, 126.44);
+    assert.equal(res.primary.account_name, "Tarjeta Paragonia MasterdCard");
+    assert.equal(res.primary.category_name, "Gastos financieros");
+    assert.equal(res.primary.subcategory_name, "Impuestos");
+  });
+
+  it("clasifica 'IIBB Percepción Chaco 5.50% (Spotify)' como Impuestos incluso sin directiva explícita", () => {
+    const res = parseNaturalLanguageTransaction(
+      "Gasto de 126.44 ARS por IIBB Percepción Chaco 5.50% (Spotify) en Tarjeta Paragonia MasterdCard",
+      catalog
+    );
+
+    assert.equal(res.primary.account_name, "Tarjeta Paragonia MasterdCard");
+    assert.equal(res.primary.category_name, "Gastos financieros");
+    assert.equal(res.primary.subcategory_name, "Impuestos");
+  });
+
+  it("prioriza categoría explícita aunque contradiga una keyword fuerte de comercio (ej. Spotify -> Regalos)", () => {
+    const res = parseNaturalLanguageTransaction(
+      "Pagué 5000 ARS en Spotify con Mercado Pago. Categoría Compras, subcategoría Regalos, alegrías.",
+      catalog
+    );
+
+    assert.equal(res.primary.account_name, "Mercado Pago");
+    assert.equal(res.primary.category_name, "Compras");
+    assert.equal(res.primary.subcategory_name, "Regalos, alegrías");
+  });
+});
+
+describe("parseNaturalLanguageTransaction — regresión de casos habituales", () => {
+  const catalog = buildTestCatalog();
+
+  it("detecta correctamente un café en Mercado Pago", () => {
+    const res = parseNaturalLanguageTransaction(
+      "Hoy gasté 5600 en un café en Mercado Pago",
+      catalog
+    );
+
+    assert.equal(res.primary.type, "expense");
+    assert.equal(res.primary.amount, 5600);
+    assert.equal(res.primary.account_name, "Mercado Pago");
+    assert.equal(res.primary.category_name, "Comida y bebidas");
+    assert.equal(res.primary.subcategory_name, "Bar, cafetería");
+  });
+
+  it("detecta alias 'MP' aislado como Mercado Pago y 'Galicia' como Banco Galicia", () => {
+    const mpRes = parseNaturalLanguageTransaction(
+      "Pagué 3200 de café con MP",
+      catalog
+    );
+    assert.equal(mpRes.primary.account_name, "Mercado Pago");
+
+    const galiciaRes = parseNaturalLanguageTransaction(
+      "Ayer gasté 19900 en Uni*locas mayorista con Galicia por un regalo de ropa para Edu",
+      catalog
+    );
+    assert.equal(galiciaRes.primary.account_name, "Banco Galicia");
+    assert.equal(galiciaRes.primary.amount, 19900);
+    assert.equal(galiciaRes.primary.category_name, "Compras");
+  });
+
+  it("detecta transferencia entre dos cuentas propias", () => {
+    const res = parseNaturalLanguageTransaction(
+      "Pasé 50000 de Banco Galicia a Mercado Pago",
+      catalog
+    );
+
+    assert.equal(res.primary.type, "transfer");
+    assert.equal(res.primary.amount, 50000);
+    assert.equal(res.primary.account_name, "Banco Galicia");
+    assert.equal(res.primary.to_account_name, "Mercado Pago");
+  });
+
+  it("separa frases compuestas ingreso + gasto", () => {
+    const res = parseNaturalLanguageTransaction(
+      "Me transfirieron 5000 en Mercado Pago para comida del perro y se los pagué a Rodolfo",
+      catalog
+    );
+
+    assert.equal(res.primary.type, "income");
+    assert.equal(res.primary.amount, 5000);
+    assert.equal(res.primary.account_name, "Mercado Pago");
+    assert.equal(res.additional_movements.length, 1);
+    assert.equal(res.additional_movements[0].type, "expense");
+    assert.equal(res.additional_movements[0].amount, 5000);
+  });
+});

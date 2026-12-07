@@ -58,7 +58,11 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const defaultAccount = typeof body.default_account === "string" ? body.default_account : undefined;
+  const defaultAccount = typeof body.default_account === "string" ? body.default_account.trim() || undefined : undefined;
+  const forceAccountId = typeof body.account_id === "string" ? body.account_id.trim() || undefined : undefined;
+  const forceAccount = body.force_account === true || Boolean(forceAccountId);
+  const overrideCategoryId = typeof body.category_id === "string" ? body.category_id.trim() || undefined : undefined;
+  const overrideSubcategoryId = typeof body.subcategory_id === "string" ? body.subcategory_id.trim() || undefined : undefined;
   const autoApplyRules = body.auto_apply_rules !== false;
   const dryRun = body.dry_run === true;
   const overrideDate = typeof body.date === "string" && body.date.trim() ? new Date(body.date).toISOString() : null;
@@ -129,12 +133,37 @@ export async function POST(request: NextRequest) {
       baseCurrency: profileRes.data?.base_currency || "ARS",
       timezone: profileRes.data?.timezone || "America/Argentina/Buenos_Aires",
     },
-    defaultAccount
+    {
+      defaultAccountHint: defaultAccount,
+      forceAccountId,
+      forceAccount,
+    }
   );
 
-  // Aplica fecha forzada (si se pasó en body) y reglas automáticas
+  // Aplica overrides explícitos (fecha, categoría/subcategoría por ID) y reglas automáticas
   const movements = [parsed.primary, ...parsed.additional_movements].map((rawMov) => {
-    const mov = overrideDate ? { ...rawMov, transaction_date: overrideDate } : rawMov;
+    const forcedCat = overrideCategoryId
+      ? categories.find((c) => c.id === overrideCategoryId) || null
+      : null;
+    const forcedSub = overrideSubcategoryId
+      ? subcategories.find((s) => s.id === overrideSubcategoryId) || null
+      : null;
+    const resolvedForcedCat =
+      forcedCat ||
+      (forcedSub ? categories.find((c) => c.id === forcedSub.category_id) || null : null);
+
+    const mov = {
+      ...rawMov,
+      ...(overrideDate ? { transaction_date: overrideDate } : {}),
+      ...(resolvedForcedCat
+        ? {
+            category_id: resolvedForcedCat.id,
+            category_name: resolvedForcedCat.name,
+            subcategory_id: forcedSub ? forcedSub.id : rawMov.subcategory_id,
+            subcategory_name: forcedSub ? forcedSub.name : rawMov.subcategory_name,
+          }
+        : {}),
+    };
     if (!autoApplyRules || !mov.account_id) {
       return { movement: mov, matchedRules: [] as string[] };
     }

@@ -3,7 +3,7 @@
 import React, { useState } from "react";
 import { Check, Copy, Sparkles } from "lucide-react";
 
-// Tarjeta dedicada con variables, script CLI/Python e instrucciones listas para conectar Google Antigravity a /api/v1
+// Tarjeta dedicada con configuración MCP Global, variables y scripts listos para conectar Google Antigravity a /api/v1
 export function AntigravityGuideCard({
   baseUrl,
   sampleKey,
@@ -11,8 +11,11 @@ export function AntigravityGuideCard({
   baseUrl: string;
   sampleKey: string;
 }) {
-  const [scriptTab, setScriptTab] = useState<"node" | "python" | "prompt">("node");
+  const [scriptTab, setScriptTab] = useState<"mcp" | "node" | "python" | "prompt">("mcp");
   const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const effectiveUrl =
+    baseUrl.includes("localhost") ? "https://finanzas-app-nine-mauve.vercel.app" : baseUrl;
 
   const copy = async (id: string, text: string) => {
     await navigator.clipboard.writeText(text);
@@ -20,19 +23,30 @@ export function AntigravityGuideCard({
     setTimeout(() => setCopiedId(null), 2000);
   };
 
-  const envSnippet = `FINANZAS_API_URL=${baseUrl}
+  const mcpConfigSnippet = JSON.stringify(
+    {
+      mcpServers: {
+        "finanzas-pro": {
+          command: "node",
+          args: ["C:/Users/facuf/.antigravity-tools/finanzas-mcp.mjs"],
+          env: {
+            FINANZAS_API_URL: effectiveUrl,
+            FINANZAS_API_KEY: sampleKey,
+          },
+        },
+      },
+    },
+    null,
+    2
+  );
+
+  const envSnippet = `FINANZAS_API_URL=${effectiveUrl}
 FINANZAS_API_KEY=${sampleKey}`;
 
-  const nodeSnippet = `# Ya incluido en el proyecto: scripts/finanzas-cli.mjs (sin dependencias extra)
-
-# 1) Consultar cuentas, categorías y saldos actuales:
+  const nodeSnippet = `# CLI local incluido en el proyecto: scripts/finanzas-cli.mjs
 node scripts/finanzas-cli.mjs context
-
-# 2) Simular antes de guardar (dry_run: true):
 node scripts/finanzas-cli.mjs ingest "Hoy gasté 5600 en un café en Mercado Pago" --dry-run
-
-# 3) Registrar definitivamente con external_ref idempotente:
-node scripts/finanzas-cli.mjs ingest "Hoy gasté 5600 en un café en Mercado Pago" --ref "agy-2026-12-07-01"`;
+node scripts/finanzas-cli.mjs ingest "Hoy gasté 5600 en un café en Mercado Pago" --ref "agy-001"`;
 
   const pythonSnippet = `import os, requests
 
@@ -41,44 +55,43 @@ API_KEY = os.environ["FINANZAS_API_KEY"]
 HEADERS = {"Authorization": f"Bearer {API_KEY}", "Content-Type": "application/json"}
 
 def registrar_movimiento(texto: str, dry_run: bool = False, ref: str | None = None):
-    # Opcional: consultar catálogo del usuario si hace falta confirmar nombres de cuenta
-    # ctx = requests.get(f"{API_URL}/api/v1/context", headers=HEADERS, timeout=15).json()
     payload = {"text": texto, "auto_apply_rules": True, "dry_run": dry_run}
     if ref:
         payload["external_ref"] = ref
     r = requests.post(f"{API_URL}/api/v1/ai/ingest", headers=HEADERS, json=payload, timeout=15)
     r.raise_for_status()
-    return r.json()
+    return r.json()`;
 
-print(registrar_movimiento("Hoy gasté 5600 en un café en Mercado Pago", dry_run=False, ref="agy-cafe-01"))`;
-
-  const promptSnippet = `Cuando te pida registrar un gasto, ingreso o transferencia en mis finanzas personales:
-1. Si tenés dudas sobre el nombre exacto de una cuenta o categoría, ejecutá primero:
-   node scripts/finanzas-cli.mjs context
-2. Registrá el movimiento enviando el texto en español a /api/v1/ai/ingest mediante:
-   node scripts/finanzas-cli.mjs ingest "<descripción natural>" --ref "agy-<timestamp>"
-   (usá --dry-run si te pido simular primero antes de confirmar).
-3. Respondeme con el campo "summary" devuelto por la API (movimiento registrado y nuevo saldo).`;
+  const promptSnippet = `Cuando te pida registrar un gasto, ingreso, transferencia o consultar mis saldos:
+1. Usá la herramienta MCP "finanzas_context" si necesitás confirmar el nombre exacto de una cuenta, categoría o saldo actual.
+2. Usá "finanzas_ingest" con { text, dry_run: false, auto_apply_rules: true } para registrar el movimiento en lenguaje natural.
+3. Usá "finanzas_summary" para consultar el resumen del mes y devolveme el resumen + nuevo saldo.`;
 
   const activeSnippet =
-    scriptTab === "node" ? nodeSnippet : scriptTab === "python" ? pythonSnippet : promptSnippet;
+    scriptTab === "mcp"
+      ? mcpConfigSnippet
+      : scriptTab === "node"
+        ? nodeSnippet
+        : scriptTab === "python"
+          ? pythonSnippet
+          : promptSnippet;
 
   return (
     <div className="fp-card p-5 space-y-4 border-emerald-500/25 bg-gradient-to-br from-emerald-500/10 via-transparent to-transparent">
       <div className="space-y-1">
         <h2 className="font-bold text-base flex items-center gap-2">
           <Sparkles className="h-5 w-5 text-emerald-400" />
-          Conexión directa desde Google Antigravity
+          Conexión global desde Google Antigravity (vía MCP)
         </h2>
         <p className="text-xs text-slate-400">
-          Hablale a Antigravity por chat (ej. <em>“Registrá que hoy gasté 5600 en un café en Mercado Pago”</em>) para que consulte tu catálogo y cargue el movimiento automáticamente en tu cuenta.
+          Hablale a Google Antigravity desde <strong>cualquier chat o workspace</strong> (sin abrir este proyecto) usando el servidor MCP <code>finanzas-pro</code> con las herramientas <code>finanzas_context</code>, <code>finanzas_ingest</code> y <code>finanzas_summary</code>.
         </p>
       </div>
 
-      {/* Variables de entorno recomendadas */}
+      {/* Variables de entorno */}
       <div className="space-y-1.5 text-xs">
         <div className="flex items-center justify-between">
-          <span className="font-semibold text-slate-200">1. Variables de entorno recomendadas (en tu sistema o en <code>.env.local</code>)</span>
+          <span className="font-semibold text-slate-200">1. Variables de entorno del servidor MCP</span>
           <button
             type="button"
             onClick={() => void copy("env-vars", envSnippet)}
@@ -93,16 +106,17 @@ print(registrar_movimiento("Hoy gasté 5600 en un café en Mercado Pago", dry_ru
         </pre>
       </div>
 
-      {/* Script listo para usar y guía de uso */}
+      {/* Bloque MCP JSON / Scripts */}
       <div className="space-y-2 text-xs">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="font-semibold text-slate-200">2. Script CLI / Python y regla de uso para Antigravity</span>
-          <div className="flex items-center gap-1">
+          <span className="font-semibold text-slate-200">2. Configuración MCP global y alternativas</span>
+          <div className="flex flex-wrap items-center gap-1">
             {(
               [
-                ["node", "Node CLI (listo)"],
+                ["mcp", "MCP Global JSON"],
+                ["node", "Node CLI"],
                 ["python", "Python"],
-                ["prompt", "Instrucción Antigravity"],
+                ["prompt", "Instrucción"],
               ] as const
             ).map(([id, label]) => (
               <button
@@ -132,9 +146,9 @@ print(registrar_movimiento("Hoy gasté 5600 en un café en Mercado Pago", dry_ru
       </div>
 
       <ol className="list-decimal list-inside text-xs text-slate-400 space-y-1">
-        <li>Generá una API Key arriba con permisos <code>read:context</code>, <code>read:summary</code>, <code>write:transactions</code> y <code>ai:ingest</code>.</li>
-        <li>Guardá <code>FINANZAS_API_URL</code> (URL de Vercel o <code>http://localhost:3000</code>) y <code>FINANZAS_API_KEY</code> en tus variables de entorno o <code>.env.local</code>.</li>
-        <li>Pedile directamente a Google Antigravity que registre tu movimiento: el agente consultará <code>/api/v1/context</code> si hace falta y enviará el <code>POST /api/v1/ai/ingest</code> con <code>external_ref</code> para evitar duplicados.</li>
+        <li>Generá tu API Key arriba con permisos <code>read:context</code>, <code>read:summary</code>, <code>write:transactions</code> y <code>ai:ingest</code>.</li>
+        <li>Pegá el bloque <strong>MCP Global JSON</strong> en <code>~/.gemini/config/mcp_config.json</code> (o desde Antigravity → <strong>… → MCP Servers → Manage MCP Servers → View raw config</strong>) reemplazando <code>FINANZAS_API_KEY</code>.</li>
+        <li>Reiniciá o recargá los MCP Servers y ya podés hablarle desde cualquier conversación para registrar gastos, ingresos, transferencias o ver saldos.</li>
       </ol>
     </div>
   );

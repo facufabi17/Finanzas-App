@@ -62,6 +62,27 @@ const TOOLS = [
           description:
             "ID o nombre exacto de cuenta para forzar la cuenta origen sin inferir otra desde el texto (recomendado al cargar resúmenes de tarjeta o cuando ya se conoce con certeza la cuenta).",
         },
+        to_account_id: {
+          type: "string",
+          description:
+            "ID o nombre exacto de cuenta destino para forzar en transferencias sobre el resultado del parser.",
+        },
+        type: {
+          type: "string",
+          enum: ["expense", "income", "transfer"],
+          description:
+            "Tipo de movimiento explícito ('expense', 'income' o 'transfer') para sobrescribir la clasificación del parser.",
+        },
+        category_id: {
+          type: "string",
+          description:
+            "ID de categoría opcional para forzar una categoría específica sobre la inferencia del parser.",
+        },
+        subcategory_id: {
+          type: "string",
+          description:
+            "ID de subcategoría opcional para forzar una subcategoría específica sobre la inferencia del parser.",
+        },
         force_account: {
           type: "boolean",
           description:
@@ -190,6 +211,10 @@ async function handleToolCall(name, args = {}) {
         auto_apply_rules: args.auto_apply_rules !== false,
         ...(args.default_account ? { default_account: String(args.default_account) } : {}),
         ...(args.account_id ? { account_id: String(args.account_id) } : {}),
+        ...(args.to_account_id ? { to_account_id: String(args.to_account_id) } : {}),
+        ...(args.type ? { type: String(args.type) } : {}),
+        ...(args.category_id ? { category_id: String(args.category_id) } : {}),
+        ...(args.subcategory_id ? { subcategory_id: String(args.subcategory_id) } : {}),
         ...(args.force_account === true ? { force_account: true } : {}),
         ...(args.external_ref ? { external_ref: String(args.external_ref) } : {}),
         ...(args.date ? { date: String(args.date) } : {}),

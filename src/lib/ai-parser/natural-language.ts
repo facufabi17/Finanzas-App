@@ -574,6 +574,174 @@ function getReceivableAliases(account: Account): string[] {
   return Array.from(aliases);
 }
 
+// Detecta si el texto normalizado expresa intención de transferencia entre cuentas
+function hasTransferIntent(norm: string): boolean {
+  return (
+    /\b(transferencia|transferi|pase|movi|envie|traspase|entre\s+cuentas)\b/.test(norm) ||
+    /\b(?:de|desde)\s+.+\s+(?:a|hacia)\s+.+/.test(norm)
+  );
+}
+
+// Puntúa coincidencias de cuentas dentro de un texto normalizado (incluyendo alias de cuentas 'receivable')
+function scoreAccountsInNormalizedText(
+  normText: string,
+  activeAccounts: Account[],
+  includeReceivableAliases = false
+): ScoredAccountMatch[] {
+  // Quita tokens de comercio con asterisco (ej. "MERPAGO*RUBENDARIOMOR", "UNI*LOCAS") para evitar falsos positivos
+  const normWithoutAsteriskMerchants = normText.replace(/[a-z0-9]+\*[a-z0-9._-]*/gi, " ");
+  const scoredMatches: ScoredAccountMatch[] = [];
+
+  for (const acc of activeAccounts) {
+    const accNorm = normalizeText(acc.name);
+    if (!accNorm) continue;
+
+    const candidatesForAcc: ScoredAccountMatch[] = [];
+    const consider = (
+      hits: Array<{ index: number; end: number }>,
+      baseScore: number,
+      matchKind: ScoredAccountMatch["matchKind"]
+    ) => {
+      for (const h of hits) {
+        const prepBonus = getAccountPrepositionBonus(normWithoutAsteriskMerchants, h.index);
+        const parenPenalty = isInsideParentheses(normWithoutAsteriskMerchants, h.index) ? -30 : 0;
+        const total = baseScore + prepBonus + parenPenalty;
+        candidatesForAcc.push({ account: acc, score: total, index: h.index, matchKind });
+      }
+    };
+
+    // a) Coincidencia exacta del nombre completo de la cuenta con límites de palabra
+    const exactHits = findAllWordBoundaryMatches(normWithoutAsteriskMerchants, accNorm);
+    if (exactHits.length > 0) {
+      consider(exactHits, 100 + Math.min(25, accNorm.length), "exact_name");
+    }
+
+    // b) Alias específicos de cuentas 'receivable' (ej. "por cobrar liliana", "liliana")
+    if (includeReceivableAliases && acc.account_type === "receivable") {
+      const fullClean = accNorm.replace(/[-–—:/]+/g, " ").replace(/\s+/g, " ").trim();
+      for (const alias of getReceivableAliases(acc)) {
+        const aliasHits = findAllWordBoundaryMatches(normWithoutAsteriskMerchants, alias);
+        if (aliasHits.length > 0) {
+          const base = alias === fullClean ? 100 + Math.min(25, alias.length) : 65 + Math.min(15, alias.length);
+          consider(aliasHits, base, alias === fullClean ? "exact_name" : "alias");
+        }
+      }
+    }
+
+    // c) Coincidencias de sub-frases de 2+ palabras consecutivas del nombre (ej. "paragonia masterdcard")
+    const words = accNorm.split(/\s+/).filter(Boolean);
+    if (words.length >= 2) {
+      for (let len = words.length - 1; len >= 2; len--) {
+        for (let start = 0; start <= words.length - len; start++) {
+          const phrase = words.slice(start, start + len).join(" ");
+          const phraseHits = findAllWordBoundaryMatches(normWithoutAsteriskMerchants, phrase);
+          if (phraseHits.length > 0) {
+            consider(phraseHits, 75 + Math.min(15, phrase.length), "multi_token");
+          }
+        }
+      }
+    }
+
+    // d) Alias explícito de billeteras muy comunes (ej. "mp" solo como palabra aislada para "Mercado Pago")
+    if (accNorm === "mercado pago") {
+      const mpHits = findAllWordBoundaryMatches(normWithoutAsteriskMerchants, "mp");
+      if (mpHits.length > 0) {
+        consider(mpHits, 60, "alias");
+      }
+    }
+
+    // e) Tokens distintivos individuales (longitud >= 4, excluyendo palabras genéricas)
+    const distinctiveTokens = words.filter(
+      (t) => t.length >= 4 && !GENERIC_ACCOUNT_TOKENS.has(t)
+    );
+    for (const tok of distinctiveTokens) {
+      const tokHits = findAllWordBoundaryMatches(normWithoutAsteriskMerchants, tok);
+      if (tokHits.length > 0) {
+        consider(tokHits, 45 + Math.min(10, tok.length), "distinctive_token");
+      }
+    }
+
+    if (candidatesForAcc.length > 0) {
+      candidatesForAcc.sort((a, b) => b.score - a.score || a.index - b.index);
+      if (candidatesForAcc[0].score > 0) {
+        scoredMatches.push(candidatesForAcc[0]);
+      }
+    }
+  }
+
+  return scoredMatches;
+}
+
+// Extrae cuentas origen y destino cuando el texto expresa dirección explícita:
+// "(?:desde|de) <cuentaA> (?:hacia|a|para) <cuentaB>"
+function extractExplicitDirectionalAccounts(
+  norm: string,
+  activeAccounts: Account[],
+  options: { allowParaAsDestination?: boolean; includeReceivableAliases?: boolean } = {}
+): { from: Account; to: Account } | null {
+  const patterns: Array<{ regex: RegExp; trimPurpose: boolean }> = [
+    { regex: /\bdesde\s+(.+?)\s+(?:hacia|a)\s+(.+)$/i, trimPurpose: true },
+    { regex: /\bde\s+(.+?)\s+(?:hacia|a)\s+(.+)$/i, trimPurpose: true },
+  ];
+  if (options.allowParaAsDestination) {
+    patterns.push(
+      { regex: /\bdesde\s+(.+?)\s+para\s+(.+)$/i, trimPurpose: false },
+      { regex: /\bde\s+(.+?)\s+para\s+(.+)$/i, trimPurpose: false }
+    );
+  }
+
+  for (const { regex, trimPurpose } of patterns) {
+    const match = norm.match(regex);
+    if (!match?.[1] || !match?.[2]) continue;
+
+    let fromSeg = match[1].trim();
+    let toSeg = match[2].trim();
+
+    // Si en el segmento origen aparece un "desde" más específico (ej. "de 254300 ars desde banco galicia"), tomar lo que sigue
+    const innerDesde = fromSeg.match(/\bdesde\s+(.+)$/i);
+    if (innerDesde?.[1]) {
+      fromSeg = innerDesde[1].trim();
+    }
+
+    // Recorta el motivo posterior en el segmento destino (ej. "banco patagonia para pago de tarjeta mastercard" -> "banco patagonia")
+    if (trimPurpose) {
+      const trimmedTo = toSeg
+        .split(/\s+(?:para|por|en\s+concepto\s+de|con\s+motivo\s+de)\b/i)[0]
+        .trim();
+      if (trimmedTo) {
+        toSeg = trimmedTo;
+      }
+    }
+
+    const fromCandidates = scoreAccountsInNormalizedText(
+      fromSeg,
+      activeAccounts,
+      options.includeReceivableAliases
+    );
+    const toCandidates = scoreAccountsInNormalizedText(
+      toSeg,
+      activeAccounts,
+      options.includeReceivableAliases
+    );
+
+    if (fromCandidates.length === 0 || toCandidates.length === 0) continue;
+
+    // En origen prioriza mayor puntaje; en empate, la más cercana al conector destino
+    fromCandidates.sort((a, b) => b.score - a.score || b.index - a.index);
+    // En destino prioriza mayor puntaje; en empate, la más cercana al inicio del segmento destino
+    toCandidates.sort((a, b) => b.score - a.score || a.index - b.index);
+
+    const fromAcc = fromCandidates[0].account;
+    const toAcc = toCandidates.find((c) => c.account.id !== fromAcc.id)?.account || null;
+
+    if (fromAcc && toAcc) {
+      return { from: fromAcc, to: toAcc };
+    }
+  }
+
+  return null;
+}
+
 // Detecta si la frase describe un gasto por cuenta de un tercero o un reembolso contra una cuenta 'receivable'
 function detectReceivableTransfer(
   clause: string,
@@ -585,6 +753,34 @@ function detectReceivableTransfer(
 
   const cleaned = stripCategoryDirectives(clause);
   const norm = normalizeText(cleaned);
+
+  // 0) Dirección explícita "(?:desde|de) <cuentaA> (?:hacia|a|para) <cuentaB>" tiene prioridad absoluta
+  const explicitDir = extractExplicitDirectionalAccounts(norm, activeAccounts, {
+    allowParaAsDestination: true,
+    includeReceivableAliases: true,
+  });
+  if (explicitDir) {
+    if (
+      explicitDir.from.account_type === "receivable" &&
+      explicitDir.to.account_type !== "receivable"
+    ) {
+      return {
+        from: explicitDir.from,
+        to: explicitDir.to,
+        direction: "reimbursement",
+      };
+    }
+    if (
+      explicitDir.from.account_type !== "receivable" &&
+      explicitDir.to.account_type === "receivable"
+    ) {
+      return {
+        from: explicitDir.from,
+        to: explicitDir.to,
+        direction: "paid_for_third_party",
+      };
+    }
+  }
 
   // Un regalo explícito ("regalo para Edu") es gasto propio, no una cuenta por cobrar
   const isGift = /\b(regalo|regalos|cumpleanos|aniversario)\b/.test(norm);
@@ -641,7 +837,7 @@ function detectReceivableTransfer(
 
   // 1) Reembolso / devolución del tercero hacia una cuenta propia (Por cobrar -> Cuenta propia)
   const isReimbursement =
-    /\b(me\s+devolvio|me\s+reembolso|me\s+transfirio|me\s+pago|me\s+paso|me\s+deposito|me\s+dio|me\s+envio|devolvio|reembolso\s+de|reembolso\s+por|me\s+sald[oó]|saldo\s+su\s+deuda)\b/.test(
+    /\b(me\s+devolvio|me\s+reembolso|me\s+transfirio|me\s+pago|me\s+paso|me\s+deposito|me\s+dio|me\s+envio|devolvio|reembolso\s+de|reembolso\s+por|me\s+saldo|para\s+saldar|saldar|saldo)\b/.test(
       norm
     );
   if (isReimbursement) {
@@ -655,6 +851,21 @@ function detectReceivableTransfer(
   }
 
   // 2) Gasto pagado por cuenta del tercero (Cuenta propia -> Por cobrar)
+  // Quita el nombre completo de la cuenta 'receivable' antes de buscar "por cobrar" para evitar falsos positivos
+  const fullReceivableName = normalizeText(matchedReceivable.account.name)
+    .replace(/[-–—:/]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const normWithoutReceivableName = fullReceivableName
+    ? norm.replace(
+        new RegExp(`(?:^|[^a-z0-9])${escapeRegex(fullReceivableName)}(?=$|[^a-z0-9])`, "g"),
+        " "
+      )
+    : norm;
+  const hasPorCobrarTrigger =
+    /\bpor\s+cobrar\b/.test(normWithoutReceivableName) &&
+    !/\b(?:desde|de)\s+(?:la\s+|el\s+|mi\s+)?por\s+cobrar\b/.test(norm);
+
   const escapedAlias = escapeRegex(matchedReceivable.alias);
   const mentionsPaidForThirdParty =
     !isGift &&
@@ -662,8 +873,9 @@ function detectReceivableTransfer(
       `(?:^|\\s)(?:por|para|a\\s+nombre\\s+de|de\\s+parte\\s+de|a\\s+cuenta\\s+de|a)\\s+(?:mi\\s+|el\\s+|la\\s+)?${escapedAlias}(?=$|[^a-z0-9])`,
       "i"
     ).test(norm) ||
-      /\b(por\s+cobrar|cuenta\s+de\s+terceros|preste|adelante|pague\s+por|compre\s+para)\b/.test(
-        norm
+      hasPorCobrarTrigger ||
+      /\b(cuenta\s+de\s+terceros|preste|adelante|pague\s+por|compre\s+para)\b/.test(
+        normWithoutReceivableName
       ));
 
   if (mentionsPaidForThirdParty) {
@@ -740,81 +952,25 @@ function detectAccountsInText(
   // Limpia posibles sufijos de categoría ("Categoría ...") para no confundir cuentas con categorías
   const cleanedClause = stripCategoryDirectives(clause);
   const norm = normalizeText(cleanedClause);
-  // Quita tokens de comercio con asterisco (ej. "MERPAGO*RUBENDARIOMOR", "UNI*LOCAS") para evitar falsos positivos
-  const normWithoutAsteriskMerchants = norm.replace(/[a-z0-9]+\*[a-z0-9._-]*/gi, " ");
 
-  const scoredMatches: ScoredAccountMatch[] = [];
+  // Detecta si la oración describe explícitamente una transferencia entre 2 cuentas propias
+  const transferIntent = hasTransferIntent(norm);
 
-  for (const acc of activeAccounts) {
-    const accNorm = normalizeText(acc.name);
-    if (!accNorm) continue;
-
-    const candidatesForAcc: ScoredAccountMatch[] = [];
-    const consider = (
-      hits: Array<{ index: number; end: number }>,
-      baseScore: number,
-      matchKind: ScoredAccountMatch["matchKind"]
-    ) => {
-      for (const h of hits) {
-        const prepBonus = getAccountPrepositionBonus(normWithoutAsteriskMerchants, h.index);
-        const parenPenalty = isInsideParentheses(normWithoutAsteriskMerchants, h.index) ? -30 : 0;
-        const total = baseScore + prepBonus + parenPenalty;
-        candidatesForAcc.push({ account: acc, score: total, index: h.index, matchKind });
-      }
-    };
-
-    // a) Coincidencia exacta del nombre completo de la cuenta con límites de palabra
-    const exactHits = findAllWordBoundaryMatches(normWithoutAsteriskMerchants, accNorm);
-    if (exactHits.length > 0) {
-      consider(exactHits, 100 + Math.min(25, accNorm.length), "exact_name");
-    }
-
-    // b) Coincidencias de sub-frases de 2+ palabras consecutivas del nombre (ej. "paragonia masterdcard")
-    const words = accNorm.split(/\s+/).filter(Boolean);
-    if (words.length >= 2) {
-      for (let len = words.length - 1; len >= 2; len--) {
-        for (let start = 0; start <= words.length - len; start++) {
-          const phrase = words.slice(start, start + len).join(" ");
-          const phraseHits = findAllWordBoundaryMatches(normWithoutAsteriskMerchants, phrase);
-          if (phraseHits.length > 0) {
-            consider(phraseHits, 75 + Math.min(15, phrase.length), "multi_token");
-          }
-        }
-      }
-    }
-
-    // c) Alias explícito de billeteras muy comunes (ej. "mp" solo como palabra aislada para "Mercado Pago")
-    if (accNorm === "mercado pago") {
-      const mpHits = findAllWordBoundaryMatches(normWithoutAsteriskMerchants, "mp");
-      if (mpHits.length > 0) {
-        consider(mpHits, 60, "alias");
-      }
-    }
-
-    // d) Tokens distintivos individuales (longitud >= 4, excluyendo palabras genéricas como "mercado", "pago", "banco", "tarjeta")
-    const distinctiveTokens = words.filter(
-      (t) => t.length >= 4 && !GENERIC_ACCOUNT_TOKENS.has(t)
-    );
-    for (const tok of distinctiveTokens) {
-      const tokHits = findAllWordBoundaryMatches(normWithoutAsteriskMerchants, tok);
-      if (tokHits.length > 0) {
-        consider(tokHits, 45 + Math.min(10, tok.length), "distinctive_token");
-      }
-    }
-
-    if (candidatesForAcc.length > 0) {
-      candidatesForAcc.sort((a, b) => b.score - a.score || a.index - b.index);
-      if (candidatesForAcc[0].score > 0) {
-        scoredMatches.push(candidatesForAcc[0]);
-      }
+  if (transferIntent) {
+    // Prioriza extracción direccional explícita ("desde/de <origen> hacia/a <destino>")
+    // para evitar confusiones si el motivo posterior menciona otra cuenta (ej. "... para pago de tarjeta MasterCard")
+    const explicitDir = extractExplicitDirectionalAccounts(norm, activeAccounts, {
+      allowParaAsDestination: false,
+      includeReceivableAliases: false,
+    });
+    if (explicitDir) {
+      return { from: explicitDir.from, to: explicitDir.to, forced: false };
     }
   }
 
-  // Detecta si la oración describe explícitamente una transferencia entre 2 cuentas propias
-  const hasTransferIntent = /\b(pase|transferi|movi|envie|traspase|entre cuentas)\b/.test(norm) ||
-    /\bde\s+.+\s+(?:a|hacia)\s+.+/.test(norm);
+  const scoredMatches = scoreAccountsInNormalizedText(norm, activeAccounts, false);
 
-  if (scoredMatches.length >= 2 && hasTransferIntent) {
+  if (scoredMatches.length >= 2 && transferIntent) {
     // Toma las 2 cuentas mejor puntuadas y las ordena por posición de aparición (origen -> destino)
     const topTwo = [...scoredMatches]
       .sort((a, b) => b.score - a.score)
@@ -858,7 +1014,7 @@ function detectAccountsInText(
 function detectType(clause: string, hasTwoOwnAccounts: boolean): TransactionType {
   const norm = normalizeText(stripCategoryDirectives(clause));
 
-  if (hasTwoOwnAccounts && /\b(pase|transferi|movi|envie|traspase|de .* a .*)\b/.test(norm)) {
+  if (hasTwoOwnAccounts && hasTransferIntent(norm)) {
     return "transfer";
   }
   if (
@@ -989,7 +1145,7 @@ function detectCategory(
   type: TransactionType,
   categories: Category[],
   subcategories: Subcategory[]
-): { category: Category | null; subcategory: Subcategory | null } {
+): { category: Category | null; subcategory: Subcategory | null; fallbackUsed?: boolean } {
   if (type === "transfer") return { category: null, subcategory: null };
 
   const eligible = categories.filter(
@@ -1093,7 +1249,17 @@ function detectCategory(
     }
   }
 
-  return { category: eligible[0] || null, subcategory: null };
+  // 5. Fallback sin coincidencia: priorizar categoría "Otros" en lugar de eligible[0]
+  const fallbackOtros =
+    eligible.find((c) => {
+      const cn = normalizeText(c.name);
+      return cn === "otros" || cn === "otro";
+    }) ||
+    eligible.find((c) => normalizeText(c.name).includes("otros")) ||
+    eligible[0] ||
+    null;
+
+  return { category: fallbackOtros, subcategory: null, fallbackUsed: true };
 }
 
 function extractMerchant(clause: string, accountNames: string[]): string | null {
@@ -1143,6 +1309,7 @@ function parseSingleClause(
     forceAccountId?: string;
     forceAccount?: boolean;
     fullContext?: string;
+    warnings?: string[];
   } = {}
 ): ParsedAiMovement {
   const dateInfo = extractDate(clause);
@@ -1182,12 +1349,20 @@ function parseSingleClause(
     type = detectType(clause, Boolean(fromAccount && toAccount));
   }
 
-  const { category, subcategory } = detectCategory(
+  const { category, subcategory, fallbackUsed } = detectCategory(
     inherited.fullContext ? `${clause} ${inherited.fullContext}` : clause,
     type,
     catalog.categories,
     catalog.subcategories
   );
+
+  if (fallbackUsed && type !== "transfer" && inherited.warnings) {
+    inherited.warnings.push(
+      category
+        ? `No se pudo inferir la categoría con certeza; se asignó "${category.name}" por defecto.`
+        : "No se pudo inferir la categoría con certeza."
+    );
+  }
 
   const merchant = extractMerchant(clause, catalog.accounts.map((a) => a.name));
   const matchedTags = detectTags(clause, catalog.tags);
@@ -1241,7 +1416,7 @@ export function parseNaturalLanguageTransaction(
   );
 
   if (compoundSplit.length > 1) {
-    const first = parseSingleClause(compoundSplit[0], catalog, options);
+    const first = parseSingleClause(compoundSplit[0], catalog, { ...options, warnings });
     const firstAccount = catalog.accounts.find((a) => a.id === first.account_id) || null;
     const additional = compoundSplit.slice(1).map((part) =>
       parseSingleClause(part, catalog, {
@@ -1253,6 +1428,7 @@ export function parseNaturalLanguageTransaction(
         forceAccountId: options.forceAccountId,
         forceAccount: options.forceAccount,
         fullContext: compoundSplit[0],
+        warnings,
       })
     );
 
@@ -1260,7 +1436,7 @@ export function parseNaturalLanguageTransaction(
     return { primary: first, additional_movements: additional, warnings, raw_text: raw };
   }
 
-  const primary = parseSingleClause(raw, catalog, options);
+  const primary = parseSingleClause(raw, catalog, { ...options, warnings });
   if (primary.amount <= 0) warnings.push("No se pudo extraer un monto numérico válido del texto.");
   if (!primary.account_id) warnings.push("No se encontró una cuenta activa para asociar el movimiento.");
 

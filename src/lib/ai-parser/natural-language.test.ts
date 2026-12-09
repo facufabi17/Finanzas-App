@@ -331,4 +331,93 @@ describe("parseNaturalLanguageTransaction — cuentas 'receivable' (Por cobrar /
     assert.equal(settled.transferIn, 50000);
     assert.equal(settled.transferOut, 50000);
   });
+
+  it("respeta dirección explícita desde cuenta 'receivable' hacia cuenta propia ('Por Cobrar Liliana' -> 'Banco Galicia')", () => {
+    const lilianaReceivable: Account = {
+      ...mamaReceivable,
+      id: "acc-receivable-liliana",
+      name: "Por Cobrar Liliana",
+    };
+    const catalogWithLiliana: ParserCatalog = {
+      ...catalogWithReceivables,
+      accounts: [...catalogWithReceivables.accounts, lilianaReceivable],
+    };
+
+    const res = parseNaturalLanguageTransaction(
+      "Transferencia de 254300 ARS desde Por Cobrar Liliana hacia Banco Galicia para saldar cuota universidad UCES",
+      catalogWithLiliana
+    );
+
+    assert.equal(res.primary.type, "transfer");
+    assert.equal(res.primary.amount, 254300);
+    assert.equal(res.primary.account_name, "Por Cobrar Liliana");
+    assert.equal(res.primary.to_account_name, "Banco Galicia");
+    assert.equal(res.primary.category_id, null);
+
+    // También verifica la dirección inversa explícita (cuenta propia -> receivable)
+    const reverseRes = parseNaturalLanguageTransaction(
+      "Transferencia de 254300 ARS desde Banco Galicia hacia Por Cobrar Liliana por cuota universidad UCES",
+      catalogWithLiliana
+    );
+
+    assert.equal(reverseRes.primary.type, "transfer");
+    assert.equal(reverseRes.primary.account_name, "Banco Galicia");
+    assert.equal(reverseRes.primary.to_account_name, "Por Cobrar Liliana");
+    assert.equal(reverseRes.primary.category_id, null);
+  });
+});
+
+describe("parseNaturalLanguageTransaction — transferencias explícitas 'desde A hacia B' y fallback de categoría", () => {
+  const baseCatalog = buildTestCatalog();
+  const bancoPatagonia: Account = {
+    id: "acc-banco-patagonia",
+    user_id: "demo",
+    name: "Banco Patagonia",
+    account_type: "bank",
+    currency: "ARS",
+    initial_balance: 0,
+    current_balance: 0,
+    credit_limit: null,
+    closing_day: null,
+    due_day: null,
+    color: "#0ea5e9",
+    icon: "landmark",
+    is_archived: false,
+    include_in_net_worth: true,
+    created_at: new Date().toISOString(),
+  };
+  const catalogWithPatagonia: ParserCatalog = {
+    ...baseCatalog,
+    accounts: [...baseCatalog.accounts, bancoPatagonia],
+  };
+
+  it("clasifica 'Transferencia de 254300 ARS desde Banco Galicia hacia Banco Patagonia para pago de tarjeta MasterCard' como transfer Galicia -> Patagonia", () => {
+    const res = parseNaturalLanguageTransaction(
+      "Transferencia de 254300 ARS desde Banco Galicia hacia Banco Patagonia para pago de tarjeta MasterCard",
+      catalogWithPatagonia
+    );
+
+    assert.equal(res.primary.type, "transfer");
+    assert.equal(res.primary.amount, 254300);
+    assert.equal(res.primary.account_name, "Banco Galicia");
+    assert.equal(res.primary.to_account_name, "Banco Patagonia");
+    assert.equal(res.primary.category_id, null);
+  });
+
+  it("hace fallback a la categoría 'Otros' (y agrega warning) cuando no hay coincidencia semántica ni por nombre", () => {
+    const res = parseNaturalLanguageTransaction(
+      "Pagué 12345 ARS por concepto Xyzabc123 con Banco Galicia",
+      catalogWithPatagonia
+    );
+
+    assert.equal(res.primary.type, "expense");
+    assert.equal(res.primary.amount, 12345);
+    assert.equal(res.primary.account_name, "Banco Galicia");
+    assert.equal(res.primary.category_name, "Otros");
+    assert.notEqual(res.primary.category_name, "Comida y bebidas");
+    assert.ok(
+      res.warnings.some((w) => w.toLowerCase().includes("categoría")),
+      "Debe incluir un warning indicando que no se pudo inferir la categoría con certeza"
+    );
+  });
 });

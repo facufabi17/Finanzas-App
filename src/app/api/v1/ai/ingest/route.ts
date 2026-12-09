@@ -1,6 +1,9 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { authenticateApiKey } from "@/lib/api/auth";
-import { parseNaturalLanguageTransaction } from "@/lib/ai-parser/natural-language";
+import {
+  findAccountByReference,
+  parseNaturalLanguageTransaction,
+} from "@/lib/ai-parser/natural-language";
 import { applyAutomationRules } from "@/lib/automation/rules-engine";
 import { formatCurrency, TX_TYPE_LABELS } from "@/lib/utils/format";
 import type { Account, AutomationRule, Category, Subcategory, Tag } from "@/types/finance";
@@ -61,6 +64,11 @@ export async function POST(request: NextRequest) {
   const defaultAccount = typeof body.default_account === "string" ? body.default_account.trim() || undefined : undefined;
   const forceAccountId = typeof body.account_id === "string" ? body.account_id.trim() || undefined : undefined;
   const forceAccount = body.force_account === true || Boolean(forceAccountId);
+  const rawType = typeof body.type === "string" ? body.type.trim().toLowerCase() : "";
+  const overrideType: "expense" | "income" | "transfer" | undefined =
+    rawType === "expense" || rawType === "income" || rawType === "transfer" ? rawType : undefined;
+  const overrideToAccountRef =
+    typeof body.to_account_id === "string" ? body.to_account_id.trim() || undefined : undefined;
   const overrideCategoryId = typeof body.category_id === "string" ? body.category_id.trim() || undefined : undefined;
   const overrideSubcategoryId = typeof body.subcategory_id === "string" ? body.subcategory_id.trim() || undefined : undefined;
   const autoApplyRules = body.auto_apply_rules !== false;
@@ -140,7 +148,15 @@ export async function POST(request: NextRequest) {
     }
   );
 
-  // Aplica overrides explícitos (fecha, categoría/subcategoría por ID) y reglas automáticas
+  // Resuelve overrides explícitos de cuentas (aceptando ID o nombre de cuenta)
+  const forcedFromAccount = forceAccountId
+    ? findAccountByReference(accounts, forceAccountId)
+    : null;
+  const forcedToAccount = overrideToAccountRef
+    ? findAccountByReference(accounts, overrideToAccountRef)
+    : null;
+
+  // Aplica overrides explícitos (tipo, cuentas origen/destino, fecha, categoría/subcategoría) y reglas automáticas
   const movements = [parsed.primary, ...parsed.additional_movements].map((rawMov) => {
     const forcedCat = overrideCategoryId
       ? categories.find((c) => c.id === overrideCategoryId) || null
@@ -152,17 +168,45 @@ export async function POST(request: NextRequest) {
       forcedCat ||
       (forcedSub ? categories.find((c) => c.id === forcedSub.category_id) || null : null);
 
+    const effectiveType = overrideType || rawMov.type;
+    const effectiveFromAccId = forcedFromAccount ? forcedFromAccount.id : rawMov.account_id;
+    const effectiveFromAccName = forcedFromAccount ? forcedFromAccount.name : rawMov.account_name;
+    const effectiveToAccId =
+      effectiveType === "transfer"
+        ? forcedToAccount
+          ? forcedToAccount.id
+          : rawMov.to_account_id
+        : null;
+    const effectiveToAccName =
+      effectiveType === "transfer"
+        ? forcedToAccount
+          ? forcedToAccount.name
+          : rawMov.to_account_name
+        : null;
+
     const mov = {
       ...rawMov,
+      type: effectiveType,
+      account_id: effectiveFromAccId,
+      account_name: effectiveFromAccName,
+      to_account_id: effectiveToAccId,
+      to_account_name: effectiveToAccName,
       ...(overrideDate ? { transaction_date: overrideDate } : {}),
-      ...(resolvedForcedCat
+      ...(effectiveType === "transfer"
         ? {
-            category_id: resolvedForcedCat.id,
-            category_name: resolvedForcedCat.name,
-            subcategory_id: forcedSub ? forcedSub.id : rawMov.subcategory_id,
-            subcategory_name: forcedSub ? forcedSub.name : rawMov.subcategory_name,
+            category_id: null,
+            category_name: null,
+            subcategory_id: null,
+            subcategory_name: null,
           }
-        : {}),
+        : resolvedForcedCat
+          ? {
+              category_id: resolvedForcedCat.id,
+              category_name: resolvedForcedCat.name,
+              subcategory_id: forcedSub ? forcedSub.id : rawMov.subcategory_id,
+              subcategory_name: forcedSub ? forcedSub.name : rawMov.subcategory_name,
+            }
+          : {}),
     };
     if (!autoApplyRules || !mov.account_id) {
       return { movement: mov, matchedRules: [] as string[] };
@@ -184,18 +228,43 @@ export async function POST(request: NextRequest) {
       "on_ai_ingest",
       tags
     );
-    const cat = categories.find((c) => c.id === res.candidate.category_id) || null;
-    const sub = subcategories.find((s) => s.id === res.candidate.subcategory_id) || null;
-    const toAcc = accounts.find((a) => a.id === (res.candidate.to_account_id ?? mov.to_account_id)) || null;
+    // Preserva overrides explícitos del caller por encima de las reglas automáticas
+    const finalType = overrideType || res.candidate.type;
+    const finalToAccId =
+      finalType === "transfer"
+        ? forcedToAccount
+          ? forcedToAccount.id
+          : (res.candidate.to_account_id ?? mov.to_account_id)
+        : null;
+    const toAcc = finalToAccId ? accounts.find((a) => a.id === finalToAccId) || null : null;
+    const finalCategoryId =
+      finalType === "transfer"
+        ? null
+        : resolvedForcedCat
+          ? resolvedForcedCat.id
+          : (res.candidate.category_id ?? null);
+    const finalSubcategoryId =
+      finalType === "transfer"
+        ? null
+        : forcedSub
+          ? forcedSub.id
+          : (res.candidate.subcategory_id ?? null);
+    const cat = finalCategoryId ? categories.find((c) => c.id === finalCategoryId) || null : null;
+    const sub = finalSubcategoryId
+      ? subcategories.find((s) => s.id === finalSubcategoryId) || null
+      : null;
+
     return {
       movement: {
         ...mov,
-        type: res.candidate.type,
-        to_account_id: res.candidate.to_account_id ?? mov.to_account_id,
-        to_account_name: toAcc?.name || mov.to_account_name,
-        category_id: res.candidate.category_id ?? null,
+        type: finalType,
+        account_id: forcedFromAccount ? forcedFromAccount.id : mov.account_id,
+        account_name: forcedFromAccount ? forcedFromAccount.name : mov.account_name,
+        to_account_id: finalToAccId,
+        to_account_name: finalType === "transfer" ? (toAcc?.name || mov.to_account_name) : null,
+        category_id: finalCategoryId,
         category_name: cat?.name || null,
-        subcategory_id: res.candidate.subcategory_id ?? null,
+        subcategory_id: finalSubcategoryId,
         subcategory_name: sub?.name || null,
         merchant: res.candidate.merchant ?? mov.merchant,
         tag_ids: res.candidate.tag_ids || [],

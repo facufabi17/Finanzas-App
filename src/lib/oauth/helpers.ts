@@ -17,29 +17,42 @@ export const OAUTH_CODE_TTL_SECONDS = 300; // 5 minutos
 export const OAUTH_ACCESS_TOKEN_TTL_SECONDS = 3600; // 1 hora
 export const OAUTH_REFRESH_TOKEN_TTL_SECONDS = 60 * 60 * 24 * 30; // 30 días
 
-// Obtiene el origen público de la aplicación (prioriza NEXT_PUBLIC_APP_URL o headers del request en Vercel)
+// Obtiene el origen público de la aplicación priorizando el host HTTPS real del request en producción
+// (evita que un NEXT_PUBLIC_APP_URL=http://localhost:3000 heredado rompa el descubrimiento OAuth en Vercel)
 export function getAppOrigin(request?: NextRequest): string {
-  const configured = process.env.NEXT_PUBLIC_APP_URL?.trim();
-  if (configured) {
-    return configured.replace(/\/+$/, "");
-  }
+  const isLocal = (val: string) =>
+    val.includes("localhost") || val.includes("127.0.0.1") || val.includes("0.0.0.0");
+
   if (request) {
-    const forwardedProto = request.headers.get("x-forwarded-proto");
-    const forwardedHost = request.headers.get("x-forwarded-host") || request.headers.get("host");
-    if (forwardedHost && !forwardedHost.includes("localhost")) {
-      const proto = forwardedProto || "https";
+    const forwardedHost = (
+      request.headers.get("x-forwarded-host") ||
+      request.headers.get("host") ||
+      ""
+    )
+      .split(",")[0]
+      .trim();
+    if (forwardedHost && !isLocal(forwardedHost)) {
+      const forwardedProto = (request.headers.get("x-forwarded-proto") || "https")
+        .split(",")[0]
+        .trim();
+      const proto = forwardedProto === "http" ? "https" : forwardedProto || "https";
       return `${proto}://${forwardedHost}`.replace(/\/+$/, "");
     }
     try {
       const url = new URL(request.url);
-      if (url.origin && !url.origin.includes("localhost")) {
-        return url.origin.replace(/\/+$/, "");
+      if (url.origin && !isLocal(url.origin)) {
+        return url.origin.replace(/^http:\/\//i, "https://").replace(/\/+$/, "");
       }
-      return url.origin.replace(/\/+$/, "");
     } catch {
-      // Fallback al dominio de producción
+      // Continúa al siguiente fallback
     }
   }
+
+  const configured = process.env.NEXT_PUBLIC_APP_URL?.trim();
+  if (configured && !isLocal(configured)) {
+    return configured.replace(/\/+$/, "");
+  }
+
   return DEFAULT_APP_URL;
 }
 

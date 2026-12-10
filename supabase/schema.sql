@@ -534,6 +534,60 @@ create table if not exists public.ai_ingestion_logs (
 create index if not exists idx_ai_logs_user_date on public.ai_ingestion_logs(user_id, created_at desc);
 
 -- ==============================================================================
+-- 18b. TABLAS OAuth 2.0: oauth_clients, oauth_codes y oauth_tokens (MCP Remoto)
+-- ==============================================================================
+create table if not exists public.oauth_clients (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  name text not null default 'Conector MCP Remoto',
+  client_id text not null unique,
+  client_secret_prefix text not null,
+  client_secret_hash text not null,
+  allowed_redirect_uris text[] not null default array[]::text[],
+  scopes text[] not null default array['read:context', 'read:summary', 'read:transactions', 'write:transactions', 'ai:ingest'],
+  is_active boolean not null default true,
+  last_used_at timestamptz,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_oauth_clients_user on public.oauth_clients(user_id);
+create index if not exists idx_oauth_clients_client_id on public.oauth_clients(client_id) where is_active = true;
+
+create table if not exists public.oauth_codes (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  oauth_client_id uuid not null references public.oauth_clients(id) on delete cascade,
+  code_hash text not null unique,
+  redirect_uri text not null,
+  scopes text[] not null default array['read:context', 'read:summary', 'read:transactions', 'write:transactions', 'ai:ingest'],
+  code_challenge text,
+  code_challenge_method text,
+  expires_at timestamptz not null,
+  used_at timestamptz,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_oauth_codes_hash on public.oauth_codes(code_hash) where used_at is null;
+
+create table if not exists public.oauth_tokens (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  oauth_client_id uuid not null references public.oauth_clients(id) on delete cascade,
+  access_token_hash text not null unique,
+  refresh_token_hash text unique,
+  scopes text[] not null default array['read:context', 'read:summary', 'read:transactions', 'write:transactions', 'ai:ingest'],
+  expires_at timestamptz not null,
+  refresh_expires_at timestamptz,
+  is_revoked boolean not null default false,
+  last_used_at timestamptz,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_oauth_tokens_access on public.oauth_tokens(access_token_hash) where is_revoked = false;
+create index if not exists idx_oauth_tokens_refresh on public.oauth_tokens(refresh_token_hash) where is_revoked = false;
+create index if not exists idx_oauth_tokens_client on public.oauth_tokens(oauth_client_id);
+
+-- ==============================================================================
 -- 19. ROW LEVEL SECURITY (RLS) ESTRICTA POR user_id EN TODAS LAS TABLAS
 -- ==============================================================================
 alter table public.profiles enable row level security;
@@ -557,6 +611,9 @@ alter table public.shopping_list_items enable row level security;
 alter table public.automation_rules enable row level security;
 alter table public.api_keys enable row level security;
 alter table public.ai_ingestion_logs enable row level security;
+alter table public.oauth_clients enable row level security;
+alter table public.oauth_codes enable row level security;
+alter table public.oauth_tokens enable row level security;
 
 -- Políticas de profiles (id = auth.uid())
 create policy "profiles_select_own" on public.profiles for select using (auth.uid() = id);
@@ -587,7 +644,10 @@ declare
     'shopping_list_items',
     'automation_rules',
     'api_keys',
-    'ai_ingestion_logs'
+    'ai_ingestion_logs',
+    'oauth_clients',
+    'oauth_codes',
+    'oauth_tokens'
   ];
 begin
   foreach tbl in array tables loop

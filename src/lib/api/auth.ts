@@ -5,7 +5,9 @@ import type { ApiKeyScope } from "@/types/finance";
 
 export interface AuthenticatedApiContext {
   userId: string;
-  apiKeyId: string;
+  apiKeyId: string | null;
+  oauthTokenId?: string | null;
+  authMethod: "api_key" | "oauth";
   scopes: ApiKeyScope[];
   supabase: NonNullable<ReturnType<typeof createSupabaseAdminClient>>;
 }
@@ -83,47 +85,108 @@ export async function authenticateApiKey(
     .eq("is_active", true)
     .maybeSingle();
 
-  if (error || !keyRow) {
+  if (!error && keyRow) {
+    const scopes = (keyRow.scopes || []) as ApiKeyScope[];
+    if (requiredScope && !scopes.includes(requiredScope)) {
+      return {
+        ok: false,
+        response: NextResponse.json(
+          {
+            error: "INSUFFICIENT_SCOPE",
+            message: `Esta API Key no cuenta con el permiso requerido: '${requiredScope}'.`,
+            required_scope: requiredScope,
+            granted_scopes: scopes,
+          },
+          { status: 403 }
+        ),
+      };
+    }
+
+    // Actualiza marca de último uso en segundo plano
+    void supabase
+      .from("api_keys")
+      .update({ last_used_at: new Date().toISOString() })
+      .eq("id", keyRow.id);
+
+    return {
+      ok: true,
+      ctx: {
+        userId: keyRow.user_id,
+        apiKeyId: keyRow.id,
+        oauthTokenId: null,
+        authMethod: "api_key",
+        scopes,
+        supabase,
+      },
+    };
+  }
+
+  // Fallback: valida si el Bearer token corresponde a un access_token emitido por nuestro OAuth 2.0
+  const { data: tokenRow, error: tokenErr } = await supabase
+    .from("oauth_tokens")
+    .select("id, user_id, oauth_client_id, scopes, expires_at, is_revoked")
+    .eq("access_token_hash", keyHash)
+    .eq("is_revoked", false)
+    .maybeSingle();
+
+  if (tokenErr || !tokenRow) {
     return {
       ok: false,
       response: NextResponse.json(
         {
           error: "INVALID_API_KEY",
-          message: "API Key inválida, inexistente o revocada.",
+          message: "Token o API Key inválida, inexistente o revocada.",
         },
         { status: 401 }
       ),
     };
   }
 
-  const scopes = (keyRow.scopes || []) as ApiKeyScope[];
-  if (requiredScope && !scopes.includes(requiredScope)) {
+  if (new Date(tokenRow.expires_at).getTime() <= Date.now()) {
+    return {
+      ok: false,
+      response: NextResponse.json(
+        {
+          error: "TOKEN_EXPIRED",
+          message: "El access_token de OAuth ha expirado. Utilizá el refresh_token para renovarlo.",
+        },
+        { status: 401 }
+      ),
+    };
+  }
+
+  const oauthScopes = (tokenRow.scopes || []) as ApiKeyScope[];
+  if (requiredScope && !oauthScopes.includes(requiredScope)) {
     return {
       ok: false,
       response: NextResponse.json(
         {
           error: "INSUFFICIENT_SCOPE",
-          message: `Esta API Key no cuenta con el permiso requerido: '${requiredScope}'.`,
+          message: `Este token OAuth no cuenta con el permiso requerido: '${requiredScope}'.`,
           required_scope: requiredScope,
-          granted_scopes: scopes,
+          granted_scopes: oauthScopes,
         },
         { status: 403 }
       ),
     };
   }
 
-  // Actualiza marca de último uso en segundo plano
+  // Actualiza último uso del token y del cliente OAuth en segundo plano
+  const nowIso = new Date().toISOString();
+  void supabase.from("oauth_tokens").update({ last_used_at: nowIso }).eq("id", tokenRow.id);
   void supabase
-    .from("api_keys")
-    .update({ last_used_at: new Date().toISOString() })
-    .eq("id", keyRow.id);
+    .from("oauth_clients")
+    .update({ last_used_at: nowIso })
+    .eq("id", tokenRow.oauth_client_id);
 
   return {
     ok: true,
     ctx: {
-      userId: keyRow.user_id,
-      apiKeyId: keyRow.id,
-      scopes,
+      userId: tokenRow.user_id,
+      apiKeyId: null,
+      oauthTokenId: tokenRow.id,
+      authMethod: "oauth",
+      scopes: oauthScopes,
       supabase,
     },
   };

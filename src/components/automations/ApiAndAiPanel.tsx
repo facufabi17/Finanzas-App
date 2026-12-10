@@ -5,6 +5,7 @@ import { Bot, Check, Code2, Copy, KeyRound, Play, ShieldAlert, Terminal, Trash2 
 import { useFinance } from "@/context/FinanceContext";
 import { formatShortDate } from "@/lib/utils/format";
 import { AntigravityGuideCard } from "@/components/automations/AntigravityGuideCard";
+import { RemoteMcpCard } from "@/components/automations/RemoteMcpCard";
 import type { ApiKeyScope } from "@/types/finance";
 
 const ALL_SCOPES: Array<{ id: ApiKeyScope; label: string }> = [
@@ -309,6 +310,8 @@ print(resp)`,
           ))}
         </div>
       </div>
+
+      <RemoteMcpCard />
 
       <AntigravityGuideCard baseUrl={baseUrl} sampleKey={sampleKey} />
 

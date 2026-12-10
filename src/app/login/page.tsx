@@ -34,7 +34,16 @@ export default function LoginPage() {
       if (tab === "login") {
         const { error } = await supabase.auth.signInWithPassword({ email, password });
         if (error) throw error;
-        router.push("/");
+        // Respeta el parámetro ?next= si apunta a una ruta interna segura (ej. flujo OAuth /oauth/authorize)
+        const nextParam =
+          typeof window !== "undefined"
+            ? new URLSearchParams(window.location.search).get("next")
+            : null;
+        const safeNext =
+          nextParam && nextParam.startsWith("/") && !nextParam.startsWith("//")
+            ? nextParam
+            : "/";
+        router.push(safeNext);
         router.refresh();
       } else {
         const { error } = await supabase.auth.signUp({

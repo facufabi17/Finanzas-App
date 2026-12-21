@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import {
   authenticateApiKey,
   extractApiKeyFromRequest,
+  type ApiAuthErrorCode,
   type AuthenticatedApiContext,
 } from "@/lib/api/auth";
 import {
@@ -26,13 +27,56 @@ function mcpHeaders(extra: Record<string, string> = {}): Record<string, string> 
   };
 }
 
-// Construye respuesta 401 con header WWW-Authenticate conforme a RFC 9728 para clientes MCP OAuth
-function unauthorizedMcpResponse(origin: string, originalRes?: NextResponse) {
+// Construye respuesta de error de autenticación conforme a RFC 9728 y RFC 6750 para clientes MCP OAuth
+function unauthorizedMcpResponse(
+  origin: string,
+  originalRes?: NextResponse,
+  authError?: ApiAuthErrorCode
+) {
   const status = originalRes?.status || 401;
+
+  // Si es un fallo temporal del backend (503), no enviamos WWW-Authenticate para que el cliente reintente sin desconectar
+  if (status >= 500) {
+    return NextResponse.json(
+      {
+        jsonrpc: "2.0",
+        id: null,
+        error: {
+          code: -32000,
+          message: "Error temporal en el servidor de autenticación. Reintentá en unos segundos.",
+        },
+      },
+      { status, headers: mcpHeaders() }
+    );
+  }
+
+  let wwwAuthenticate: string | undefined;
+  if (status === 401) {
+    if (authError === "expired_token") {
+      wwwAuthenticate = buildMcpWwwAuthenticateHeader(origin, {
+        error: "invalid_token",
+        errorDescription: "The access token expired",
+      });
+    } else if (authError === "invalid_token") {
+      wwwAuthenticate = buildMcpWwwAuthenticateHeader(origin, {
+        error: "invalid_token",
+        errorDescription: "The access token is invalid or revoked",
+      });
+    } else {
+      wwwAuthenticate = buildMcpWwwAuthenticateHeader(origin);
+    }
+  } else if (status === 403 && authError === "insufficient_scope") {
+    wwwAuthenticate = buildMcpWwwAuthenticateHeader(origin, {
+      error: "insufficient_scope",
+      errorDescription: "Insufficient scope for this MCP resource",
+    });
+  }
+
   const headers: Record<string, string> = {
     ...buildPublicCorsHeaders("GET, POST, DELETE, OPTIONS"),
-    ...(status === 401 ? { "WWW-Authenticate": buildMcpWwwAuthenticateHeader(origin) } : {}),
+    ...(wwwAuthenticate ? { "WWW-Authenticate": wwwAuthenticate } : {}),
   };
+
   return NextResponse.json(
     {
       jsonrpc: "2.0",
@@ -40,9 +84,11 @@ function unauthorizedMcpResponse(origin: string, originalRes?: NextResponse) {
       error: {
         code: -32001,
         message:
-          status === 401
-            ? "Autenticación requerida. Enviá un Bearer token OAuth 2.0 o API Key válida."
-            : "Error de autenticación o permisos insuficientes.",
+          authError === "expired_token"
+            ? "El access_token expiró. Renovalo con tu refresh_token."
+            : status === 401
+              ? "Autenticación requerida. Enviá un Bearer token OAuth 2.0 o API Key válida."
+              : "Error de autenticación o permisos insuficientes.",
       },
     },
     { status, headers }
@@ -141,7 +187,7 @@ export async function GET(request: NextRequest) {
   const origin = getAppOrigin(request);
   const auth = await authenticateApiKey(request);
   if (!auth.ok) {
-    return unauthorizedMcpResponse(origin, auth.response);
+    return unauthorizedMcpResponse(origin, auth.response, auth.authError);
   }
 
   return NextResponse.json(
@@ -162,7 +208,7 @@ export async function DELETE(request: NextRequest) {
   const origin = getAppOrigin(request);
   const auth = await authenticateApiKey(request);
   if (!auth.ok) {
-    return unauthorizedMcpResponse(origin, auth.response);
+    return unauthorizedMcpResponse(origin, auth.response, auth.authError);
   }
 
   return new NextResponse(null, {
@@ -176,7 +222,7 @@ export async function POST(request: NextRequest) {
   const origin = getAppOrigin(request);
   const auth = await authenticateApiKey(request);
   if (!auth.ok) {
-    return unauthorizedMcpResponse(origin, auth.response);
+    return unauthorizedMcpResponse(origin, auth.response, auth.authError);
   }
 
   const bearerToken = extractApiKeyFromRequest(request);

@@ -40,18 +40,26 @@ export function extractApiKeyFromRequest(request: NextRequest): string | null {
   return null;
 }
 
+export type ApiAuthErrorCode =
+  | "missing_token"
+  | "invalid_token"
+  | "expired_token"
+  | "insufficient_scope"
+  | "backend_error";
+
 // Valida la API Key contra Supabase (SHA-256), verifica estado activo y scope requerido
 export async function authenticateApiKey(
   request: NextRequest,
   requiredScope?: ApiKeyScope
 ): Promise<
   | { ok: true; ctx: AuthenticatedApiContext }
-  | { ok: false; response: NextResponse }
+  | { ok: false; response: NextResponse; authError: ApiAuthErrorCode }
 > {
   const supabase = createSupabaseAdminClient();
   if (!supabase) {
     return {
       ok: false,
+      authError: "backend_error",
       response: NextResponse.json(
         {
           error: "SUPABASE_NOT_CONFIGURED",
@@ -67,6 +75,7 @@ export async function authenticateApiKey(
   if (!rawKey) {
     return {
       ok: false,
+      authError: "missing_token",
       response: NextResponse.json(
         {
           error: "MISSING_API_KEY",
@@ -90,6 +99,7 @@ export async function authenticateApiKey(
     if (requiredScope && !scopes.includes(requiredScope)) {
       return {
         ok: false,
+        authError: "insufficient_scope",
         response: NextResponse.json(
           {
             error: "INSUFFICIENT_SCOPE",
@@ -129,9 +139,40 @@ export async function authenticateApiKey(
     .eq("is_revoked", false)
     .maybeSingle();
 
-  if (tokenErr || !tokenRow) {
+  // Si falló la consulta a Supabase (timeout, red o cold start), responder 503 para evitar desconexiones OAuth falsas
+  if (tokenErr) {
     return {
       ok: false,
+      authError: "backend_error",
+      response: NextResponse.json(
+        {
+          error: "AUTH_BACKEND_UNAVAILABLE",
+          message: "Error temporal verificando credenciales en el servidor. Reintentá en unos segundos.",
+        },
+        { status: 503 }
+      ),
+    };
+  }
+
+  if (!tokenRow) {
+    // Si también falló la consulta previa de api_keys, tratarlo como error temporal del backend
+    if (error) {
+      return {
+        ok: false,
+        authError: "backend_error",
+        response: NextResponse.json(
+          {
+            error: "AUTH_BACKEND_UNAVAILABLE",
+            message: "Error temporal verificando credenciales en el servidor. Reintentá en unos segundos.",
+          },
+          { status: 503 }
+        ),
+      };
+    }
+
+    return {
+      ok: false,
+      authError: "invalid_token",
       response: NextResponse.json(
         {
           error: "INVALID_API_KEY",
@@ -145,6 +186,7 @@ export async function authenticateApiKey(
   if (new Date(tokenRow.expires_at).getTime() <= Date.now()) {
     return {
       ok: false,
+      authError: "expired_token",
       response: NextResponse.json(
         {
           error: "TOKEN_EXPIRED",
@@ -159,6 +201,7 @@ export async function authenticateApiKey(
   if (requiredScope && !oauthScopes.includes(requiredScope)) {
     return {
       ok: false,
+      authError: "insufficient_scope",
       response: NextResponse.json(
         {
           error: "INSUFFICIENT_SCOPE",

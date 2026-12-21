@@ -12,10 +12,10 @@ export const DEFAULT_OAUTH_SCOPES: ApiKeyScope[] = [
   "ai:ingest",
 ];
 
-// Duraciones estándar de credenciales temporales OAuth 2.0
+// Duraciones de credenciales temporales OAuth 2.0 optimizadas para conectores MCP remotos
 export const OAUTH_CODE_TTL_SECONDS = 300; // 5 minutos
-export const OAUTH_ACCESS_TOKEN_TTL_SECONDS = 3600; // 1 hora
-export const OAUTH_REFRESH_TOKEN_TTL_SECONDS = 60 * 60 * 24 * 30; // 30 días
+export const OAUTH_ACCESS_TOKEN_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 días
+export const OAUTH_REFRESH_TOKEN_TTL_SECONDS = 60 * 60 * 24 * 180; // 180 días (con renovación deslizante)
 
 // Obtiene el origen público de la aplicación priorizando el host HTTPS real del request en producción
 // (evita que un NEXT_PUBLIC_APP_URL=http://localhost:3000 heredado rompa el descubrimiento OAuth en Vercel)
@@ -157,9 +157,19 @@ export function resolveGrantedScopes(
   return requested.length > 0 ? requested : allowed;
 }
 
-// Header WWW-Authenticate conforme a RFC 9728 para descubrimiento automático de OAuth en MCP
-export function buildMcpWwwAuthenticateHeader(origin: string): string {
-  return `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"`;
+// Header WWW-Authenticate conforme a RFC 9728 y RFC 6750 para descubrimiento y refresh automático en MCP
+export function buildMcpWwwAuthenticateHeader(
+  origin: string,
+  options?: { error?: string; errorDescription?: string }
+): string {
+  const parts = [`resource_metadata="${origin}/.well-known/oauth-protected-resource"`];
+  if (options?.error) {
+    parts.push(`error="${options.error.replace(/"/g, "")}"`);
+  }
+  if (options?.errorDescription) {
+    parts.push(`error_description="${options.errorDescription.replace(/"/g, "")}"`);
+  }
+  return `Bearer ${parts.join(", ")}`;
 }
 
 // Metadatos RFC 9728: OAuth 2.0 Protected Resource Metadata

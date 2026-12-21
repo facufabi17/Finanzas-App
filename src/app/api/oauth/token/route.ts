@@ -113,7 +113,15 @@ export async function POST(request: NextRequest) {
     .eq("is_active", true)
     .maybeSingle();
 
-  if (clientErr || !client) {
+  if (clientErr) {
+    return oauthError(
+      "server_error",
+      "Error temporal verificando el cliente OAuth. Reintentá en unos segundos.",
+      503
+    );
+  }
+
+  if (!client) {
     return oauthError("invalid_client", "Cliente OAuth inválido o revocado.", 401);
   }
 
@@ -139,7 +147,15 @@ export async function POST(request: NextRequest) {
       .eq("code_hash", codeHash)
       .maybeSingle();
 
-    if (codeErr || !codeRow) {
+    if (codeErr) {
+      return oauthError(
+        "server_error",
+        "Error temporal verificando el código de autorización. Reintentá en unos segundos.",
+        503
+      );
+    }
+
+    if (!codeRow) {
       return oauthError("invalid_grant", "Código de autorización inválido o inexistente.");
     }
 
@@ -222,7 +238,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  // 2) Flujo refresh_token (rotación segura)
+  // 2) Flujo refresh_token (estable y seguro ante concurrencia para clientes confidenciales)
   if (grantType === "refresh_token") {
     const refreshRaw = params.refresh_token?.trim() || "";
     if (!refreshRaw) {
@@ -237,7 +253,16 @@ export async function POST(request: NextRequest) {
       .eq("is_revoked", false)
       .maybeSingle();
 
-    if (tokenErr || !tokenRow || tokenRow.oauth_client_id !== client.id) {
+    // Si Supabase devuelve un error temporal, respondemos 503 para que el cliente reintente sin desconectar
+    if (tokenErr) {
+      return oauthError(
+        "server_error",
+        "Error temporal verificando el refresh_token. Reintentá en unos segundos.",
+        503
+      );
+    }
+
+    if (!tokenRow || tokenRow.oauth_client_id !== client.id) {
       return oauthError("invalid_grant", "refresh_token inválido o revocado.");
     }
 
@@ -249,7 +274,6 @@ export async function POST(request: NextRequest) {
     }
 
     const newAccess = generateOpaqueToken("fp_oat_", 32);
-    const newRefresh = generateOpaqueToken("fp_ort_", 32);
     const accessExpiresAt = new Date(
       Date.now() + OAUTH_ACCESS_TOKEN_TTL_SECONDS * 1000
     ).toISOString();
@@ -257,31 +281,56 @@ export async function POST(request: NextRequest) {
       Date.now() + OAUTH_REFRESH_TOKEN_TTL_SECONDS * 1000
     ).toISOString();
     const nowIso = new Date().toISOString();
+    const grantedScopes = (tokenRow.scopes || client.scopes || []) as string[];
 
-    const { error: rotateErr } = await admin
+    // Emitimos un nuevo access_token como fila independiente sin sobrescribir tokens en vuelo ni el refresh_token.
+    // Esto evita condiciones de carrera (race conditions) cuando Gemini dispara refreshes concurrentes o retries.
+    const { error: insertAccessErr } = await admin.from("oauth_tokens").insert({
+      user_id: tokenRow.user_id,
+      oauth_client_id: client.id,
+      access_token_hash: newAccess.hash,
+      refresh_token_hash: null,
+      scopes: grantedScopes,
+      expires_at: accessExpiresAt,
+      refresh_expires_at: null,
+      is_revoked: false,
+      last_used_at: nowIso,
+    });
+
+    if (insertAccessErr) {
+      return oauthError("server_error", "No se pudo renovar el token de acceso.", 500);
+    }
+
+    // Renovación deslizante del vencimiento del refresh_token maestro (sin rotarlo destructivamente)
+    const { error: extendErr } = await admin
       .from("oauth_tokens")
       .update({
-        access_token_hash: newAccess.hash,
-        refresh_token_hash: newRefresh.hash,
-        expires_at: accessExpiresAt,
         refresh_expires_at: refreshExpiresAt,
         last_used_at: nowIso,
       })
       .eq("id", tokenRow.id);
 
-    if (rotateErr) {
-      return oauthError("server_error", "No se pudo renovar el token.", 500);
+    if (extendErr) {
+      // No fallamos el refresh si solo falló la extensión de fecha, ya que el access_token fue emitido
+      console.error("[oauth/token] No se pudo extender refresh_expires_at:", extendErr.message);
     }
+
+    // Limpieza oportunista de access_tokens secundarios ya expirados de este cliente
+    void admin
+      .from("oauth_tokens")
+      .delete()
+      .eq("oauth_client_id", client.id)
+      .is("refresh_token_hash", null)
+      .lt("expires_at", nowIso);
 
     void admin.from("oauth_clients").update({ last_used_at: nowIso }).eq("id", client.id);
 
-    const grantedScopes = (tokenRow.scopes || client.scopes || []) as string[];
     return NextResponse.json(
       {
         access_token: newAccess.raw,
         token_type: "Bearer",
         expires_in: OAUTH_ACCESS_TOKEN_TTL_SECONDS,
-        refresh_token: newRefresh.raw,
+        refresh_token: refreshRaw,
         scope: grantedScopes.join(" "),
       },
       { status: 200, headers: TOKEN_HEADERS }

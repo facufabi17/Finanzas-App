@@ -1,9 +1,20 @@
 // Definición completa de las herramientas MCP de FinanzasPro (CRUD total sobre todas las entidades)
 
+// Anotaciones estándar de comportamiento MCP (spec 2025-03-26) para que clientes como Gemini
+// conozcan el nivel de riesgo real y no muestren confirmaciones innecesarias.
+export interface McpToolAnnotations {
+  title?: string;
+  readOnlyHint: boolean;
+  destructiveHint: boolean;
+  idempotentHint: boolean;
+  openWorldHint: boolean;
+}
+
 export interface McpToolDefinition {
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
+  annotations: McpToolAnnotations;
 }
 
 export const MCP_TOOLS: McpToolDefinition[] = [
@@ -14,6 +25,13 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     name: "finanzas_context",
     description:
       "Consulta el catálogo actual del usuario en FinanzasPro: perfil, cuentas activas con saldos, categorías, subcategorías, etiquetas, patrimonio neto, cuentas por cobrar, tipos de cambio, reglas activas y últimos movimientos. Úsala para consultar nombres/IDs exactos o saldos.",
+    annotations: {
+      title: "Consultar contexto financiero",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
     inputSchema: {
       type: "object",
       properties: {},
@@ -24,6 +42,13 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     name: "finanzas_summary",
     description:
       "Consulta el resumen financiero del mes/ciclo actual o de un rango de fechas: patrimonio neto, cuentas por cobrar, ingresos totales, gastos totales, balance neto, saldos por cuenta y desglose por categoría y naturaleza.",
+    annotations: {
+      title: "Consultar resumen financiero",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
     inputSchema: {
       type: "object",
       properties: {
@@ -41,6 +66,13 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     name: "finanzas_ingest",
     description:
       "Registra (o simula con dry_run=true) gastos, ingresos o transferencias desde texto en lenguaje natural en español mediante el parser inteligente y reglas automáticas.",
+    annotations: {
+      title: "Registrar movimiento desde texto",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
     inputSchema: {
       type: "object",
       properties: {
@@ -94,6 +126,13 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     name: "finanzas_list_transactions",
     description:
       "Lista y busca movimientos (transacciones) con filtros avanzados por fecha, cuenta, categoría, subcategoría, etiqueta, tipo, estado, monto o texto libre. Devuelve cada movimiento con nombres legibles de cuenta, categoría, subcategoría y etiquetas.",
+    annotations: {
+      title: "Listar movimientos",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
     inputSchema: {
       type: "object",
       properties: {
@@ -118,6 +157,13 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     name: "finanzas_create_transaction",
     description:
       "Crea un movimiento estructurado exacto (ingreso, gasto o transferencia) especificando campos puntuales. Acepta tanto IDs como nombres para cuentas, categorías, subcategorías y etiquetas, y recalcula automáticamente los saldos.",
+    annotations: {
+      title: "Crear movimiento",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
     inputSchema: {
       type: "object",
       properties: {
@@ -150,6 +196,13 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     name: "finanzas_update_transaction",
     description:
       "Modifica cualquier campo de un movimiento existente por su ID (monto, tipo, fecha, cuenta origen/destino, categoría, subcategoría, descripción, comercio, notas, estado, moneda o etiquetas). Recalcula los saldos automáticamente.",
+    annotations: {
+      title: "Modificar movimiento",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
     inputSchema: {
       type: "object",
       properties: {
@@ -190,6 +243,13 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     name: "finanzas_delete_transaction",
     description:
       "Elimina uno o varios movimientos por ID y recalcula automáticamente los saldos de las cuentas afectadas.",
+    annotations: {
+      title: "Eliminar movimiento",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
     inputSchema: {
       type: "object",
       properties: {
@@ -211,6 +271,13 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     name: "finanzas_manage_account",
     description:
       "Gestiona cuentas financieras (bancos, billeteras, efectivo, tarjetas de crédito, inversiones, cuentas por cobrar 'receivable'): listar, crear, modificar, ajustar saldo real, archivar/desarchivar o eliminar.",
+    annotations: {
+      title: "Gestionar cuentas",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
     inputSchema: {
       type: "object",
       properties: {
@@ -248,6 +315,13 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     name: "finanzas_manage_investment",
     description:
       "Gestiona tenencias/activos de inversión (acciones, CEDEARs, bonos, ETFs, cripto, FCI, plazos fijos) asociados a cuentas de inversión: listar, crear, actualizar precios/cantidades o eliminar.",
+    annotations: {
+      title: "Gestionar inversiones",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
     inputSchema: {
       type: "object",
       properties: {
@@ -277,6 +351,13 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     name: "finanzas_manage_category",
     description:
       "Gestiona el catálogo jerárquico de categorías y subcategorías: listar, crear, modificar, ocultar o eliminar categorías y subcategorías.",
+    annotations: {
+      title: "Gestionar categorías",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
     inputSchema: {
       type: "object",
       properties: {
@@ -310,6 +391,13 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   {
     name: "finanzas_manage_tag",
     description: "Gestiona etiquetas (tags): listar, crear, renombrar/cambiar color o eliminar.",
+    annotations: {
+      title: "Gestionar etiquetas",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
     inputSchema: {
       type: "object",
       properties: {
@@ -325,6 +413,13 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   {
     name: "finanzas_manage_template",
     description: "Gestiona plantillas rápidas de movimientos: listar, crear, modificar o eliminar.",
+    annotations: {
+      title: "Gestionar plantillas",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
     inputSchema: {
       type: "object",
       properties: {
@@ -353,6 +448,13 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     name: "finanzas_manage_budget",
     description:
       "Gestiona presupuestos periódicos (semanal, mensual o anual): listar (con gasto actual y porcentaje consumido), crear, modificar o eliminar.",
+    annotations: {
+      title: "Gestionar presupuestos",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
     inputSchema: {
       type: "object",
       properties: {
@@ -376,6 +478,13 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     name: "finanzas_manage_planned_payment",
     description:
       "Gestiona pagos y cobros programados/recurrentes (alquiler, suscripciones, sueldo, servicios): listar, crear, modificar, eliminar o ejecutar (registra la transacción real y avanza la próxima fecha de vencimiento).",
+    annotations: {
+      title: "Gestionar pagos programados",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
     inputSchema: {
       type: "object",
       properties: {
@@ -405,6 +514,13 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     name: "finanzas_manage_debt",
     description:
       "Gestiona deudas y préstamos con terceros (dinero prestado 'lent' o pedido 'borrowed'): listar (con pagos), crear, modificar, eliminar o registrar un pago/cobro parcial o total (opcionalmente creando el movimiento en una cuenta).",
+    annotations: {
+      title: "Gestionar deudas y préstamos",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
     inputSchema: {
       type: "object",
       properties: {
@@ -433,6 +549,13 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     name: "finanzas_manage_goal",
     description:
       "Gestiona metas de ahorro: listar, crear, modificar, eliminar o registrar un aporte (contribute) actualizando el avance de la meta.",
+    annotations: {
+      title: "Gestionar metas de ahorro",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
     inputSchema: {
       type: "object",
       properties: {
@@ -458,6 +581,13 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     name: "finanzas_manage_shopping_list",
     description:
       "Gestiona listas de compras y sus ítems: listar listas con sus ítems, crear/editar/eliminar listas, agregar/editar/eliminar ítems o marcar un ítem como comprado (opcionalmente creando el gasto en una cuenta).",
+    annotations: {
+      title: "Gestionar listas de compras",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
     inputSchema: {
       type: "object",
       properties: {
@@ -507,6 +637,13 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     name: "finanzas_manage_automation_rule",
     description:
       "Gestiona reglas de automatización para categorizar, etiquetar o transformar movimientos automáticamente al crearlos, importarlos o ingerirlos por IA.",
+    annotations: {
+      title: "Gestionar reglas de automatización",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
     inputSchema: {
       type: "object",
       properties: {
@@ -533,6 +670,13 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     name: "finanzas_manage_exchange_rate",
     description:
       "Gestiona tipos de cambio configurados por el usuario (ej. USD -> ARS): listar, crear/actualizar (upsert) o eliminar.",
+    annotations: {
+      title: "Gestionar tipos de cambio",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
     inputSchema: {
       type: "object",
       properties: {
@@ -551,6 +695,13 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     name: "finanzas_manage_profile",
     description:
       "Consulta o actualiza la configuración del perfil del usuario (nombre, moneda base, día de inicio del ciclo financiero, zona horaria, ocultar montos, tema).",
+    annotations: {
+      title: "Gestionar perfil",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
     inputSchema: {
       type: "object",
       properties: {

@@ -8,7 +8,7 @@
     "start": "next start",
     "lint": "next lint",
     "typecheck": "tsc --noEmit",
-    "test": "npx --yes tsx --test src/lib/ai-parser/natural-language.test.ts"
+    "test": "npx --yes tsx --test src/lib/ai-parser/natural-language.test.ts src/lib/finance/investments.test.ts"
   },
   "dependencies": {
     "@supabase/ssr": "^0.6.1",

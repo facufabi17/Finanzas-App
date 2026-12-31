@@ -104,8 +104,11 @@ export function NetWorthAndFxCard() {
             {formatCurrency(snapshot.totalAssets, baseCur, hide)}
           </p>
           <div className="space-y-0.5 text-[11px] text-slate-400 pt-1 border-t border-emerald-500/20">
-            <p className="flex justify-between"><span>Cuentas líquidas</span><span>{formatCurrency(snapshot.liquidAssets, baseCur, hide)}</span></p>
-            <p className="flex justify-between"><span>Inversiones</span><span>{formatCurrency(snapshot.investmentAssets, baseCur, hide)}</span></p>
+            <p className="flex justify-between"><span>Liquidez disponible</span><span>{formatCurrency(snapshot.liquidAssets, baseCur, hide)}</span></p>
+            {snapshot.investmentCashAssets > 0 && (
+              <p className="flex justify-between text-slate-500 pl-2"><span>↳ Efectivo en brokers</span><span>{formatCurrency(snapshot.investmentCashAssets, baseCur, hide)}</span></p>
+            )}
+            <p className="flex justify-between"><span>Valor de cartera (holdings)</span><span>{formatCurrency(snapshot.investmentAssets, baseCur, hide)}</span></p>
             <p className="flex justify-between"><span>Prestado a terceros</span><span>{formatCurrency(snapshot.receivableAssets, baseCur, hide)}</span></p>
           </div>
         </div>
@@ -170,9 +173,10 @@ export function Rule503020Card() {
         data.categories,
         baseCur,
         data.exchangeRates,
-        selectedMonth || undefined
+        selectedMonth || undefined,
+        data.tags
       ),
-    [baseCur, data.categories, data.exchangeRates, data.transactions, selectedMonth]
+    [baseCur, data.categories, data.exchangeRates, data.tags, data.transactions, selectedMonth]
   );
 
   const chartData = [

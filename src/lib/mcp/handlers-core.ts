@@ -1,5 +1,6 @@
 import type { AuthenticatedApiContext } from "@/lib/api/auth";
 import { applyAutomationRules } from "@/lib/automation/rules-engine";
+import { computeHoldingMetrics } from "@/lib/finance/investments";
 import { normalizeText, round2 } from "@/lib/utils/format";
 import type { AutomationRule, Tag, TransactionStatus, TransactionType } from "@/types/finance";
 import {
@@ -707,8 +708,41 @@ export async function handleManageAccount(
 }
 
 // -----------------------------------------------------------------------------
-// 3. INVERSIONES / HOLDINGS
+// 3. INVERSIONES / HOLDINGS (Valuación, Rescates FCI y Rentas/Cupones no operativos)
 // -----------------------------------------------------------------------------
+async function resolveInvestmentHolding(
+  ctx: AuthenticatedApiContext,
+  args: Record<string, unknown>
+) {
+  const id = typeof args.id === "string" ? args.id.trim() : "";
+  if (id) {
+    const { data } = await ctx.supabase
+      .from("investment_holdings")
+      .select("*")
+      .eq("id", id)
+      .eq("user_id", ctx.userId)
+      .maybeSingle();
+    return data;
+  }
+
+  const symbol = typeof args.symbol === "string" ? args.symbol.trim().toUpperCase() : "";
+  if (!symbol) return null;
+
+  let query = ctx.supabase
+    .from("investment_holdings")
+    .select("*")
+    .eq("user_id", ctx.userId)
+    .eq("symbol", symbol);
+
+  if (typeof args.account === "string" && args.account.trim()) {
+    const acc = await resolveAccountRef(ctx, args.account, true);
+    if (acc) query = query.eq("account_id", acc.id);
+  }
+
+  const { data } = await query.limit(1).maybeSingle();
+  return data;
+}
+
 export async function handleManageInvestment(
   ctx: AuthenticatedApiContext,
   args: Record<string, unknown>
@@ -730,18 +764,20 @@ export async function handleManageInvestment(
     const { data, error } = await query;
     if (error) return errResult(error.message);
     const holdings = (data || []).map((h) => {
-      const qty = Number(h.quantity);
-      const avg = Number(h.avg_buy_price);
-      const cur = Number(h.current_price);
-      const marketValue = round2(qty * cur);
-      const costBasis = round2(qty * avg);
+      const m = computeHoldingMetrics({
+        quantity: Number(h.quantity),
+        avg_buy_price: Number(h.avg_buy_price),
+        current_price: Number(h.current_price),
+      });
       return {
         ...h,
-        quantity: qty,
-        avg_buy_price: avg,
-        current_price: cur,
-        market_value: marketValue,
-        unrealized_pnl: round2(marketValue - costBasis),
+        quantity: m.quantity,
+        avg_buy_price: m.avgBuyPrice,
+        current_price: m.currentPrice,
+        market_value: m.marketValue,
+        cost_basis: m.costBasis,
+        unrealized_pnl: m.unrealizedPnl,
+        unrealized_pnl_pct: round2(m.unrealizedPnlPct),
       };
     });
     return okResult({ holdings });
@@ -785,8 +821,252 @@ export async function handleManageInvestment(
     return okResult({ created: true, holding: data });
   }
 
-  const id = typeof args.id === "string" ? args.id.trim() : "";
-  if (!id) return errResult("Debes indicar 'id' del activo.");
+  // Acción específica para registrar renta o cupón explícito en cuenta de inversión sin inflar ingresos operativos
+  if (action === "register_yield") {
+    const amount = Number(args.amount);
+    if (!amount || Number.isNaN(amount) || amount <= 0) {
+      return errResult("Para 'register_yield' debes indicar 'amount' mayor a 0.");
+    }
+
+    const holding = await resolveInvestmentHolding(ctx, args);
+    let targetAccountId = holding?.account_id || "";
+    let targetCurrency = holding?.currency || "";
+    if (!targetAccountId) {
+      const accountRef = typeof args.account === "string" ? args.account.trim() : "";
+      if (!accountRef) {
+        return errResult("Indicá 'account' o el 'id'/'symbol' de la tenencia para acreditar la renta/cupón.");
+      }
+      const acc = await resolveAccountRef(ctx, accountRef, false);
+      if (!acc) return errResult(`No se encontró la cuenta '${accountRef}'.`);
+      targetAccountId = acc.id;
+      targetCurrency = acc.currency;
+    }
+
+    const invCategory = await resolveCategoryRef(ctx, "Inversiones");
+    const extraTags = Array.isArray(args.tags)
+      ? args.tags.filter((t): t is string => typeof t === "string")
+      : [];
+    const resolvedTags = await resolveTagRefs(
+      ctx,
+      Array.from(new Set(["renta-inversion", "no-operativo", ...extraTags])),
+      true
+    );
+
+    const txDate =
+      typeof args.date === "string" && args.date.trim()
+        ? parseIsoDate(args.date) || new Date().toISOString()
+        : new Date().toISOString();
+
+    const description =
+      typeof args.description === "string" && args.description.trim()
+        ? args.description.trim()
+        : holding
+          ? `Renta / Cupón ${holding.symbol}`
+          : "Renta / Cupón de inversión";
+
+    const { data: tx, error: txErr } = await ctx.supabase
+      .from("transactions")
+      .insert({
+        user_id: ctx.userId,
+        account_id: targetAccountId,
+        to_account_id: null,
+        category_id: invCategory?.id || null,
+        subcategory_id: null,
+        amount: round2(amount),
+        currency:
+          typeof args.currency === "string" && args.currency.trim()
+            ? args.currency.trim().toUpperCase()
+            : targetCurrency || "ARS",
+        exchange_rate_to_base: 1,
+        type: "income",
+        description,
+        merchant: holding?.symbol || null,
+        notes: typeof args.notes === "string" ? args.notes.trim() || null : "Renta financiera separada del flujo operativo",
+        transaction_date: txDate,
+        status: "posted",
+        source: "ai_api",
+      })
+      .select("*")
+      .single();
+
+    if (txErr || !tx) {
+      return errResult(txErr?.message || "No se pudo registrar la renta o cupón.");
+    }
+
+    if (resolvedTags.length > 0) {
+      await ctx.supabase.from("transaction_tags").insert(
+        resolvedTags.map((t) => ({
+          transaction_id: tx.id,
+          tag_id: t.id,
+          user_id: ctx.userId,
+        }))
+      );
+    }
+
+    const balances = await fetchAccountBalances(ctx, [targetAccountId]);
+    return okResult({
+      registered_yield: true,
+      non_operating_income: true,
+      transaction: { ...tx, amount: Number(tx.amount), tag_ids: resolvedTags.map((t) => t.id) },
+      account_balances: balances,
+    });
+  }
+
+  const existing = await resolveInvestmentHolding(ctx, args);
+  if (!existing) {
+    return errResult("No se encontró el activo. Indicá 'id' o 'symbol' (y opcionalmente 'account').");
+  }
+
+  // Acción dedicada para variación de precio / valor de cuotaparte (ganancia/pérdida no realizada sin crear income)
+  if (action === "update_price") {
+    const nextPrice = Number(args.current_price);
+    if (Number.isNaN(nextPrice) || nextPrice < 0) {
+      return errResult("Para 'update_price' debes indicar 'current_price' numérico (>= 0).");
+    }
+    const { data, error } = await ctx.supabase
+      .from("investment_holdings")
+      .update({ current_price: nextPrice, updated_at: new Date().toISOString() })
+      .eq("id", existing.id)
+      .eq("user_id", ctx.userId)
+      .select("*")
+      .single();
+    if (error || !data) return errResult(error?.message || "No se pudo actualizar el precio.");
+
+    const m = computeHoldingMetrics({
+      quantity: Number(data.quantity),
+      avg_buy_price: Number(data.avg_buy_price),
+      current_price: Number(data.current_price),
+    });
+    return okResult({
+      updated_price: true,
+      created_cash_income: false,
+      holding: {
+        ...data,
+        quantity: m.quantity,
+        avg_buy_price: m.avgBuyPrice,
+        current_price: m.currentPrice,
+        market_value: m.marketValue,
+        cost_basis: m.costBasis,
+        unrealized_pnl: m.unrealizedPnl,
+        unrealized_pnl_pct: round2(m.unrealizedPnlPct),
+      },
+    });
+  }
+
+  // Acción dedicada para rescate total o parcial de FCI/tenencia acreditando efectivo en la cuenta broker
+  if (action === "redeem") {
+    const currentQty = Number(existing.quantity) || 0;
+    const isFull = args.full_redemption === true;
+    const redeemQty = isFull ? currentQty : Number(args.redeem_quantity);
+
+    if (!redeemQty || Number.isNaN(redeemQty) || redeemQty <= 0) {
+      return errResult("Indicá 'redeem_quantity' (> 0) o 'full_redemption: true'.");
+    }
+    if (redeemQty > currentQty + 1e-6) {
+      return errResult(
+        `No podés rescatar ${redeemQty} unidades de ${existing.symbol} porque tenés ${currentQty}.`
+      );
+    }
+
+    const unitPrice =
+      typeof args.unit_price === "number" && args.unit_price > 0
+        ? args.unit_price
+        : Number(existing.current_price) || Number(existing.avg_buy_price) || 0;
+    const proceeds =
+      typeof args.proceeds_amount === "number" && args.proceeds_amount > 0
+        ? round2(args.proceeds_amount)
+        : round2(redeemQty * unitPrice);
+
+    if (proceeds <= 0) {
+      return errResult("El monto a acreditar del rescate debe ser mayor a 0 (revisá 'unit_price' o 'proceeds_amount').");
+    }
+
+    const remainingQty = Math.max(0, Number((currentQty - redeemQty).toFixed(6)));
+    const closedHolding = remainingQty <= 1e-6;
+
+    if (closedHolding) {
+      const { error: delErr } = await ctx.supabase
+        .from("investment_holdings")
+        .delete()
+        .eq("id", existing.id)
+        .eq("user_id", ctx.userId);
+      if (delErr) return errResult(delErr.message);
+    } else {
+      const { error: updErr } = await ctx.supabase
+        .from("investment_holdings")
+        .update({
+          quantity: remainingQty,
+          current_price: unitPrice > 0 ? unitPrice : existing.current_price,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", existing.id)
+        .eq("user_id", ctx.userId);
+      if (updErr) return errResult(updErr.message);
+    }
+
+    const invCategory = await resolveCategoryRef(ctx, "Inversiones");
+    const resolvedTags = await resolveTagRefs(ctx, ["rescate-fci", "no-operativo"], true);
+    const txDate =
+      typeof args.date === "string" && args.date.trim()
+        ? parseIsoDate(args.date) || new Date().toISOString()
+        : new Date().toISOString();
+
+    const { data: tx, error: txErr } = await ctx.supabase
+      .from("transactions")
+      .insert({
+        user_id: ctx.userId,
+        account_id: existing.account_id,
+        to_account_id: null,
+        category_id: invCategory?.id || null,
+        subcategory_id: null,
+        amount: proceeds,
+        currency: existing.currency,
+        exchange_rate_to_base: 1,
+        type: "income",
+        description:
+          typeof args.description === "string" && args.description.trim()
+            ? args.description.trim()
+            : `Rescate ${closedHolding ? "total" : "parcial"} ${existing.symbol} (${redeemQty} u.)`,
+        merchant: existing.symbol,
+        notes:
+          typeof args.notes === "string"
+            ? args.notes.trim() || null
+            : `Rescate de tenencia a precio unitario ${unitPrice} (excluido del ingreso operativo)`,
+        transaction_date: txDate,
+        status: "posted",
+        source: "ai_api",
+      })
+      .select("*")
+      .single();
+
+    if (txErr || !tx) {
+      return errResult(txErr?.message || "Se actualizó la tenencia, pero falló acreditar el efectivo.");
+    }
+
+    if (resolvedTags.length > 0) {
+      await ctx.supabase.from("transaction_tags").insert(
+        resolvedTags.map((t) => ({
+          transaction_id: tx.id,
+          tag_id: t.id,
+          user_id: ctx.userId,
+        }))
+      );
+    }
+
+    const balances = await fetchAccountBalances(ctx, [existing.account_id]);
+    return okResult({
+      redeemed: true,
+      closed_holding: closedHolding,
+      symbol: existing.symbol,
+      redeemed_quantity: redeemQty,
+      remaining_quantity: remainingQty,
+      unit_price: unitPrice,
+      proceeds_credited: proceeds,
+      non_operating_income: true,
+      transaction: { ...tx, amount: Number(tx.amount), tag_ids: resolvedTags.map((t) => t.id) },
+      account_balances: balances,
+    });
+  }
 
   if (action === "update") {
     const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
@@ -812,7 +1092,7 @@ export async function handleManageInvestment(
     const { data, error } = await ctx.supabase
       .from("investment_holdings")
       .update(patch)
-      .eq("id", id)
+      .eq("id", existing.id)
       .eq("user_id", ctx.userId)
       .select("*")
       .single();
@@ -824,10 +1104,10 @@ export async function handleManageInvestment(
     const { error } = await ctx.supabase
       .from("investment_holdings")
       .delete()
-      .eq("id", id)
+      .eq("id", existing.id)
       .eq("user_id", ctx.userId);
     if (error) return errResult(error.message);
-    return okResult({ deleted: true, id });
+    return okResult({ deleted: true, id: existing.id });
   }
 
   return errResult(`Acción no soportada en finanzas_manage_investment: '${action}'.`);

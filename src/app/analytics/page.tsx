@@ -20,6 +20,10 @@ import { useFinance } from "@/context/FinanceContext";
 import { CategoryIcon } from "@/components/ui/CategoryIcon";
 import { EmergencyFundCard, InstallmentsVsCashCard, NetWorthAndFxCard, Rule503020Card } from "@/components/tools/AdvancedFinancialTools";
 import { buildBalanceForecast } from "@/lib/automation/planned-engine";
+import {
+  computeAccountInvestmentBreakdown,
+  isNonOperatingInvestmentIncome,
+} from "@/lib/finance/investments";
 import { computeAccountBreakdown, convertToBase, formatCurrency, formatLocalMonthKey, round2 } from "@/lib/utils/format";
 
 type AnalyticsTab = "balance" | "cashflow" | "expenses" | "credit" | "forecast" | "health";
@@ -39,12 +43,19 @@ export default function AnalyticsPage() {
 
   const accountDistribution = useMemo(
     () =>
-      activeAccounts.map((a) => ({
-        name: a.name,
-        saldo: round2(convertToBase(computeAccountBreakdown(a, data.transactions).computedBalance, a.currency, baseCur, rates)),
-        color: a.color,
-      })),
-    [activeAccounts, baseCur, data.transactions, rates]
+      activeAccounts.map((a) => {
+        const cashBal = computeAccountBreakdown(a, data.transactions).computedBalance;
+        const totalAccBal =
+          a.account_type === "investment"
+            ? computeAccountInvestmentBreakdown(a, cashBal, data.holdings, rates).totalValue
+            : cashBal;
+        return {
+          name: a.name,
+          saldo: round2(convertToBase(totalAccBal, a.currency, baseCur, rates)),
+          color: a.color,
+        };
+      }),
+    [activeAccounts, baseCur, data.holdings, data.transactions, rates]
   );
 
   const monthlyCashflow = useMemo(() => {
@@ -64,8 +75,13 @@ export default function AnalyticsPage() {
       const bucket = months.find((m) => m.key === key);
       if (!bucket) continue;
       const amt = convertToBase(tx.amount, tx.currency, baseCur, rates, tx.exchange_rate_to_base);
-      if (tx.type === "income") bucket.ingresos += amt;
-      else bucket.gastos += amt;
+      if (tx.type === "income") {
+        // Excluye rescates y rentas financieras no operativas del flujo operativo mensual
+        if (isNonOperatingInvestmentIncome(tx, data.categories, data.tags)) continue;
+        bucket.ingresos += amt;
+      } else {
+        bucket.gastos += amt;
+      }
     }
 
     return months.map((m) => ({
@@ -74,7 +90,7 @@ export default function AnalyticsPage() {
       gastos: round2(m.gastos),
       neto: round2(m.ingresos - m.gastos),
     }));
-  }, [baseCur, data.transactions, rates]);
+  }, [baseCur, data.categories, data.tags, data.transactions, rates]);
 
   // Gastos agrupados por Categoría principal, por Subcategoría y por Naturaleza (Necesito/Quiero/Debo)
   const expenseAnalytics = useMemo(() => {

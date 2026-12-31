@@ -39,6 +39,11 @@ import {
   getFinancialCycleRange,
   round2,
 } from "@/lib/utils/format";
+import {
+  computeAccountInvestmentBreakdown,
+  computeConsolidatedNetWorth,
+  isNonOperatingInvestmentIncome,
+} from "@/lib/finance/investments";
 
 export default function DashboardPage() {
   const { data, openQuickAdd, toggleHideAmounts, postPlannedPaymentNow } = useFinance();
@@ -70,16 +75,16 @@ export default function DashboardPage() {
 
   // Saldos exactos por cuenta y métricas del período seleccionado
   const summary = useMemo(() => {
-    const netWorth = round2(
-      activeAccounts
-        .filter((a) => a.include_in_net_worth)
-        .reduce((acc, a) => {
-          const b = computeAccountBreakdown(a, data.transactions).computedBalance;
-          return acc + convertToBase(b, a.currency, baseCur, rates);
-        }, 0)
+    const netWorthData = computeConsolidatedNetWorth(
+      activeAccounts,
+      data.holdings,
+      data.transactions,
+      baseCur,
+      rates
     );
 
     let income = 0;
+    let investmentIncome = 0;
     let expense = 0;
     const catTotals = new Map<string, { name: string; color: string; value: number }>();
     const subTotals = new Map<string, { name: string; color: string; value: number }>();
@@ -92,7 +97,12 @@ export default function DashboardPage() {
 
       const amt = convertToBase(tx.amount, tx.currency, baseCur, rates, tx.exchange_rate_to_base);
       if (tx.type === "income") {
-        income += amt;
+        // Separa rescates y rentas financieras para que no inflen el ingreso operativo ni la tasa de ahorro
+        if (isNonOperatingInvestmentIncome(tx, data.categories, data.tags)) {
+          investmentIncome += amt;
+        } else {
+          income += amt;
+        }
       } else if (tx.type === "expense") {
         expense += amt;
         const cat = data.categories.find((c) => c.id === tx.category_id);
@@ -129,10 +139,13 @@ export default function DashboardPage() {
     const receivableCount = activeAccounts.filter((a) => a.account_type === "receivable").length;
 
     return {
-      netWorth,
+      netWorth: netWorthData.netWorth,
+      liquidNetWorth: netWorthData.liquidNetWorth,
+      investmentPortfolioTotal: netWorthData.investmentPortfolioTotal,
       totalReceivables,
       receivableCount,
       income: round2(income),
+      investmentIncome: round2(investmentIncome),
       expense: round2(expense),
       balance: round2(income - expense),
       byCategory: Array.from(catTotals.values())
@@ -142,7 +155,7 @@ export default function DashboardPage() {
         .map((x) => ({ ...x, value: round2(x.value) }))
         .sort((a, b) => b.value - a.value),
     };
-  }, [activeAccounts, activeRange.end, activeRange.start, baseCur, data.categories, data.subcategories, data.transactions, rates]);
+  }, [activeAccounts, activeRange.end, activeRange.start, baseCur, data.categories, data.holdings, data.subcategories, data.tags, data.transactions, rates]);
 
   // Evolución diaria exacta en hora local de los últimos 30 días
   const balanceTrend = useMemo(() => {
@@ -263,7 +276,14 @@ export default function DashboardPage() {
             {formatCurrency(summary.netWorth, baseCur, hide)}
           </p>
           <p className="text-[11px] text-slate-400 mt-1">
-            {activeAccounts.length} cuentas activas consolidadas
+            {summary.investmentPortfolioTotal > 0 ? (
+              <>
+                Liquidez: {formatCurrency(summary.liquidNetWorth, baseCur, hide)} · Cartera:{" "}
+                {formatCurrency(summary.investmentPortfolioTotal, baseCur, hide)}
+              </>
+            ) : (
+              `${activeAccounts.length} cuentas activas consolidadas`
+            )}
           </p>
         </div>
 
@@ -275,7 +295,11 @@ export default function DashboardPage() {
           <p className="text-2xl font-bold text-emerald-500">
             {formatCurrency(summary.income, baseCur, hide)}
           </p>
-          <p className="text-[11px] text-slate-400 mt-1">Excluye transferencias propias</p>
+          <p className="text-[11px] text-slate-400 mt-1">
+            {summary.investmentIncome > 0
+              ? `Excluye transferencias y ${formatCurrency(summary.investmentIncome, baseCur, hide)} de inversiones`
+              : "Excluye transferencias propias"}
+          </p>
         </div>
 
         <div className="fp-card p-5">
@@ -340,6 +364,11 @@ export default function DashboardPage() {
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3">
           {activeAccounts.map((acc) => {
             const exactBalance = computeAccountBreakdown(acc, data.transactions).computedBalance;
+            const isInvestment = acc.account_type === "investment";
+            const invBreakdown = isInvestment
+              ? computeAccountInvestmentBreakdown(acc, exactBalance, data.holdings, rates)
+              : null;
+            const displayBalance = invBreakdown ? invBreakdown.totalValue : exactBalance;
             return (
               <div
                 key={acc.id}
@@ -373,16 +402,24 @@ export default function DashboardPage() {
                     <Plus className="h-3.5 w-3.5" />
                   </button>
                 </div>
-                <div className="mt-4 flex items-end justify-between">
-                  <p className={`text-lg font-bold ${exactBalance < 0 ? "text-rose-400" : ""}`}>
-                    {formatCurrency(exactBalance, acc.currency, hide)}
-                  </p>
-                  <Link
-                    href={`/transactions?account=${acc.id}`}
-                    className="text-[11px] text-slate-400 hover:text-emerald-400"
-                  >
-                    Ver
-                  </Link>
+                <div className="mt-4 space-y-1">
+                  <div className="flex items-end justify-between">
+                    <p className={`text-lg font-bold ${displayBalance < 0 ? "text-rose-400" : ""}`}>
+                      {formatCurrency(displayBalance, acc.currency, hide)}
+                    </p>
+                    <Link
+                      href={isInvestment ? "/accounts" : `/transactions?account=${acc.id}`}
+                      className="text-[11px] text-slate-400 hover:text-emerald-400"
+                    >
+                      Ver
+                    </Link>
+                  </div>
+                  {invBreakdown && invBreakdown.holdingsCount > 0 && (
+                    <p className="text-[10px] text-slate-400">
+                      Liq: {formatCurrency(invBreakdown.cashBalance, acc.currency, hide)} · Cartera:{" "}
+                      {formatCurrency(invBreakdown.holdingsValue, acc.currency, hide)}
+                    </p>
+                  )}
                 </div>
               </div>
             );

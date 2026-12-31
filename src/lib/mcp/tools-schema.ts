@@ -314,7 +314,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   {
     name: "finanzas_manage_investment",
     description:
-      "Gestiona tenencias/activos de inversión (acciones, CEDEARs, bonos, ETFs, cripto, FCI, plazos fijos) asociados a cuentas de inversión: listar, crear, actualizar precios/cantidades o eliminar.",
+      "Gestiona tenencias/activos de inversión (acciones, CEDEARs, bonos, ETFs, cripto, FCI, plazos fijos): listar, crear, actualizar, actualizar valor de cuotaparte/precio sin crear income (update_price), registrar rescate total o parcial acreditando efectivo en el broker sin inflar ingresos operativos (redeem), registrar renta/cupón explícito separado del flujo operativo (register_yield) o eliminar. Para retirar efectivo del broker al banco usá finanzas_create_transaction con type='transfer'.",
     annotations: {
       title: "Gestionar inversiones",
       readOnlyHint: false,
@@ -325,19 +325,31 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     inputSchema: {
       type: "object",
       properties: {
-        action: { type: "string", enum: ["list", "create", "update", "delete"] },
-        id: { type: "string", description: "UUID del activo (para update/delete)." },
+        action: {
+          type: "string",
+          enum: ["list", "create", "update", "update_price", "redeem", "register_yield", "delete"],
+        },
+        id: { type: "string", description: "UUID del activo (para update/update_price/redeem/register_yield/delete)." },
         account: { type: "string", description: "ID o nombre de la cuenta de inversión." },
-        symbol: { type: "string", description: "Ticker o símbolo (ej. 'AAPL', 'BTC', 'AL30')." },
+        symbol: { type: "string", description: "Ticker o símbolo (ej. 'PRCPPEB', 'CNXPOPA', 'AAPL', 'BTC')." },
         asset_name: { type: "string", description: "Nombre completo del activo." },
         asset_type: {
           type: "string",
           enum: ["stock", "cedear", "bond", "etf", "crypto", "fci", "plazo_fijo", "other"],
         },
         quantity: { type: "number" },
-        avg_buy_price: { type: "number" },
-        current_price: { type: "number" },
+        avg_buy_price: { type: "number", description: "Precio promedio de compra (acepta hasta 4-6 decimales para FCI)." },
+        current_price: { type: "number", description: "Precio actual o valor de cuotaparte (acepta hasta 4-6 decimales)." },
         currency: { type: "string" },
+        redeem_quantity: { type: "number", description: "Para action='redeem': cantidad de cuotapartes/unidades a rescatar." },
+        full_redemption: { type: "boolean", description: "Para action='redeem': true para rescate total y cierre del holding." },
+        unit_price: { type: "number", description: "Para action='redeem': precio unitario de rescate (si difiere de current_price)." },
+        proceeds_amount: { type: "number", description: "Para action='redeem': monto neto acreditado en el broker (opcional, por defecto redeem_quantity * unit_price)." },
+        amount: { type: "number", description: "Para action='register_yield': monto cobrado de renta o cupón." },
+        date: { type: "string", description: "Fecha ISO o YYYY-MM-DD opcional para redeem/register_yield." },
+        description: { type: "string", description: "Descripción opcional para el movimiento de redeem o register_yield." },
+        notes: { type: "string", description: "Notas opcionales." },
+        tags: { type: "array", items: { type: "string" }, description: "Etiquetas adicionales opcionales para register_yield." },
       },
       required: ["action"],
       additionalProperties: false,

@@ -4,6 +4,7 @@ import type {
   Debt,
   ExchangeRate,
   InvestmentHolding,
+  Tag,
   Transaction,
 } from "@/types/finance";
 import {
@@ -12,11 +13,16 @@ import {
   formatLocalMonthKey,
   round2,
 } from "@/lib/utils/format";
+import {
+  computeHoldingMetrics,
+  isNonOperatingInvestmentIncome,
+} from "@/lib/finance/investments";
 
 // 1. Patrimonio Neto Consolidado (Activos vs Pasivos) con tipo de cambio personalizable
 export interface NetWorthSnapshot {
   liquidAssets: number;
-  investmentAssets: number;
+  investmentCashAssets: number; // Efectivo disponible no invertido en cuentas de inversión
+  investmentAssets: number; // Valor de cartera en holdings (sin duplicar liquidez)
   receivableAssets: number; // Dinero prestado a terceros (lent)
   totalAssets: number;
   creditCardLiabilities: number;
@@ -68,6 +74,7 @@ export function computeNetWorthSnapshot(
     baseCurrency.toUpperCase() === "USD" ? 1 : usdRateRow?.rate || 1200;
 
   let liquidAssets = 0;
+  let investmentCashAssets = 0;
   let investmentAssets = 0;
   let receivableAssets = 0;
   let creditCardLiabilities = 0;
@@ -84,13 +91,29 @@ export function computeNetWorthSnapshot(
       if (balBase < 0) creditCardLiabilities += Math.abs(balBase);
       else liquidAssets += balBase; // Saldo a favor en tarjeta
     } else if (acc.account_type === "investment") {
+      // Separación estricta sin doble conteo:
+      // - El saldo de la cuenta refleja únicamente la liquidez disponible (no invertida).
+      // - El valor de cartera proviene exclusivamente de los holdings asociados.
+      if (balBase >= 0) {
+        liquidAssets += balBase;
+        investmentCashAssets += balBase;
+      } else {
+        negativeAccountLiabilities += Math.abs(balBase);
+      }
+
       const accHoldings = holdings.filter((h) => h.account_id === acc.id);
       const holdingsVal = accHoldings.reduce(
-        (s, h) => s + convertToBase(h.quantity * h.current_price, h.currency, baseCurrency, effectiveRates),
+        (s, h) =>
+          s +
+          convertToBase(
+            computeHoldingMetrics(h).rawMarketValue,
+            h.currency,
+            baseCurrency,
+            effectiveRates
+          ),
         0
       );
-      // Usa el mayor entre valorización de tenencias y saldo de la cuenta de inversión para no duplicar ni subestimar
-      investmentAssets += Math.max(Math.max(0, balBase), holdingsVal);
+      investmentAssets += holdingsVal;
     } else if (acc.account_type === "receivable") {
       // Cuentas por cobrar a terceros: saldo positivo = activo por cobrar; negativo = saldo a favor del tercero
       if (balBase >= 0) receivableAssets += balBase;
@@ -118,6 +141,7 @@ export function computeNetWorthSnapshot(
 
   return {
     liquidAssets: round2(liquidAssets),
+    investmentCashAssets: round2(investmentCashAssets),
     investmentAssets: round2(investmentAssets),
     receivableAssets: round2(receivableAssets),
     totalAssets,
@@ -151,7 +175,8 @@ export function computeNatureRuleAnalysis(
   categories: Category[],
   baseCurrency: string,
   rates: ExchangeRate[],
-  monthKey?: string // YYYY-MM o undefined para usar el último mes con ingresos/actividad
+  monthKey?: string, // YYYY-MM o undefined para usar el último mes con ingresos/actividad
+  tags: Tag[] = []
 ): NatureRuleAnalysis {
   const posted = transactions.filter((t) => t.status !== "planned" && t.type !== "transfer");
 
@@ -172,6 +197,8 @@ export function computeNatureRuleAnalysis(
     if (formatLocalMonthKey(tx.transaction_date) !== targetMonth) continue;
     const amt = convertToBase(tx.amount, tx.currency, baseCurrency, rates, tx.exchange_rate_to_base);
     if (tx.type === "income") {
+      // Excluye rescates y rentas financieras no operativas para no distorsionar la tasa de ahorro
+      if (isNonOperatingInvestmentIncome(tx, categories, tags)) continue;
       totalIncome += amt;
     } else if (tx.type === "expense") {
       const cat = categories.find((c) => c.id === tx.category_id);

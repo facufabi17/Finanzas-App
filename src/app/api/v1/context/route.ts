@@ -94,6 +94,9 @@ export async function GET(request: NextRequest) {
     const inv = computeAccountInvestmentBreakdown(a, a.current_balance, holdings, rates);
     return {
       ...a,
+      ledger_balance: inv.ledgerBalance,
+      cash_balance: inv.cashBalance,
+      holdings_cost_basis: inv.holdingsCostBasis,
       holdings_value: inv.holdingsValue,
       total_value: inv.totalValue,
       holdings_count: inv.holdingsCount,

@@ -22,7 +22,7 @@ const accounts: Account[] = [
     name: "Banco Galicia",
     account_type: "bank",
     currency: "ARS",
-    initial_balance: 200000,
+    initial_balance: 500000,
     current_balance: 200000,
     credit_limit: null,
     closing_day: null,
@@ -39,8 +39,8 @@ const accounts: Account[] = [
     name: "InvertirOnline",
     account_type: "investment",
     currency: "ARS",
-    initial_balance: 15000, // Liquidez disponible no invertida en el broker
-    current_balance: 15000,
+    initial_balance: 0,
+    current_balance: 300000, // Transferencia de $300.000 ARS desde Banco Galicia
     credit_limit: null,
     closing_day: null,
     due_day: null,
@@ -52,7 +52,31 @@ const accounts: Account[] = [
   },
 ];
 
-// Casos reales de FCI con 4 decimales en precio unitario y cuotapartes fraccionarias
+// Transferencia real de $300.000 ARS desde Banco Galicia hacia InvertirOnline
+const fundingTransfer: Transaction = {
+  id: "tx-fondeo-iol",
+  user_id: USER_ID,
+  account_id: "acc-galicia",
+  to_account_id: "acc-iol",
+  category_id: null,
+  subcategory_id: null,
+  amount: 300000,
+  currency: "ARS",
+  exchange_rate_to_base: 1,
+  type: "transfer",
+  description: "Transferencia hacia InvertirOnline",
+  merchant: "InvertirOnline",
+  notes: null,
+  transaction_date: "2026-12-20T12:00:00.000Z",
+  status: "posted",
+  linked_transaction_id: null,
+  source: "manual",
+  external_ref: null,
+  tag_ids: [],
+  created_at: "2026-12-20T12:00:00.000Z",
+};
+
+// Caso real de InvertirOnline: PRCPPEB y CNXPOPA con precios unitarios de 4 decimales
 const holdings: InvestmentHolding[] = [
   {
     id: "hold-prcppeb",
@@ -62,8 +86,8 @@ const holdings: InvestmentHolding[] = [
     asset_name: "Premier Renta Corto Plazo Pesos B",
     asset_type: "fci",
     quantity: 1158.805,
-    avg_buy_price: 42.1234,
-    current_price: 43.5678,
+    avg_buy_price: 176.0434,
+    current_price: 176.0434,
     currency: "ARS",
     updated_at: "2026-12-30T00:00:00.000Z",
   },
@@ -75,76 +99,86 @@ const holdings: InvestmentHolding[] = [
     asset_name: "Consultatio Renta Fija A",
     asset_type: "fci",
     quantity: 638.1167,
-    avg_buy_price: 18.4321,
-    current_price: 19.0123,
+    avg_buy_price: 150.4427,
+    current_price: 150.4427,
     currency: "ARS",
     updated_at: "2026-12-30T00:00:00.000Z",
   },
 ];
 
 describe("Precisión decimal y formateo de tenencias FCI (PRCPPEB y CNXPOPA)", () => {
-  it("calcula market_value y unrealized_pnl sin redondear precios unitarios a 2 decimales", () => {
+  it("calcula market_value y cost_basis exactos sin redondear precios unitarios a 2 decimales", () => {
     const prcp = computeHoldingMetrics(holdings[0]);
-    // 1158.805 * 43.5678 = 50486.584479 -> 50486.58 (si se redondeara 43.57 sería 50489.13: +$2.55 de error!)
-    assert.equal(prcp.marketValue, 50486.58);
-    // 1158.805 * 42.1234 = 48812.806537 -> 48812.81
-    assert.equal(prcp.costBasis, 48812.81);
-    // Diferencia cruda: 50486.584479 - 48812.806537 = 1673.777942 -> 1673.78
-    assert.equal(prcp.unrealizedPnl, 1673.78);
+    // 1158.805 * 176.0434 = 203999.971817 -> 203999.97
+    assert.equal(prcp.marketValue, 203999.97);
+    assert.equal(prcp.costBasis, 203999.97);
+    assert.equal(prcp.unrealizedPnl, 0);
 
     const cnx = computeHoldingMetrics(holdings[1]);
-    // 638.1167 * 19.0123 = 12132.06613541 -> 12132.07
-    assert.equal(cnx.marketValue, 12132.07);
-    // 638.1167 * 18.4321 = 11761.83082607 -> 11761.83
-    assert.equal(cnx.costBasis, 11761.83);
-    // Diferencia cruda: 370.23530934 -> 370.24
-    assert.equal(cnx.unrealizedPnl, 370.24);
+    // 638.1167 * 150.4427 = 95999.99928209 -> 96000.00
+    assert.equal(cnx.marketValue, 96000);
+    assert.equal(cnx.costBasis, 96000);
+    assert.equal(cnx.unrealizedPnl, 0);
   });
 
   it("formatea precios unitarios FCI con 4-6 decimales y totales con 2 decimales", () => {
-    const unitStr = formatUnitPrice(43.5678, "ARS", "fci");
-    assert.match(unitStr, /43,5678/);
-
-    const qtyStr = formatHoldingQuantity(638.1167);
-    assert.match(qtyStr, /638,1167/);
-
-    const totalStr = formatCurrency(50486.584479, "ARS");
-    assert.match(totalStr, /50\.486,58/);
+    assert.match(formatUnitPrice(176.0434, "ARS", "fci"), /176,0434/);
+    assert.match(formatUnitPrice(150.4427, "ARS", "fci"), /150,4427/);
+    assert.match(formatHoldingQuantity(1158.805), /1\.158,805/);
+    assert.match(formatHoldingQuantity(638.1167), /638,1167/);
+    assert.match(formatCurrency(203999.971817, "ARS"), /203\.999,97/);
   });
 
   it("consolida el resumen de cartera desde valores crudos sin pérdida por redondeo intermedio", () => {
     const summary = computePortfolioSummary(holdings, "ARS", []);
-    // 50486.584479 + 12132.06613541 = 62618.65061441 -> 62618.65
-    assert.equal(summary.totalValue, 62618.65);
-    // 48812.806537 + 11761.83082607 = 60574.63736307 -> 60574.64
-    assert.equal(summary.totalCost, 60574.64);
-    // 62618.65061441 - 60574.63736307 = 2044.01325134 -> 2044.01
-    assert.equal(summary.unrealizedPnl, 2044.01);
+    // 203999.971817 + 95999.99928209 = 299999.97109909 -> 299999.97
+    assert.equal(summary.totalValue, 299999.97);
+    assert.equal(summary.totalCost, 299999.97);
+    assert.equal(summary.unrealizedPnl, 0);
   });
 });
 
-describe("Patrimonio neto sin doble conteo (Liquidez vs. Valor de cartera)", () => {
-  it("separa liquidez del broker y valor de holdings sin duplicar ni descartar efectivo", () => {
-    const iolBreakdown = computeAccountInvestmentBreakdown(accounts[1], 15000, holdings, []);
-    assert.equal(iolBreakdown.cashBalance, 15000);
-    assert.equal(iolBreakdown.holdingsValue, 62618.65);
-    assert.equal(iolBreakdown.totalValue, 77618.65);
+describe("Patrimonio neto sin doble conteo — caso real InvertirOnline ($300.000 transferidos)", () => {
+  it("NO duplica la transferencia de $300.000 con los $299.999,97 en holdings FCI", () => {
+    const iolBreakdown = computeAccountInvestmentBreakdown(accounts[1], 300000, holdings, []);
+    assert.equal(iolBreakdown.ledgerBalance, 300000);
+    assert.equal(iolBreakdown.holdingsCostBasis, 299999.97);
+    // Liquidez real disponible = 300.000 - 299.999,97 = $0,03
+    assert.equal(iolBreakdown.cashBalance, 0.03);
+    assert.equal(iolBreakdown.holdingsValue, 299999.97);
+    // Total real de la cuenta = $0,03 + $299.999,97 = $300.000,00 (nunca $599.999,97)
+    assert.equal(iolBreakdown.totalValue, 300000);
     assert.equal(iolBreakdown.holdingsCount, 2);
 
-    const consolidated = computeConsolidatedNetWorth(accounts, holdings, [], "ARS", []);
-    // Liquidez: Banco Galicia (200.000) + IOL cash (15.000) = 215.000
-    assert.equal(consolidated.liquidNetWorth, 215000);
-    assert.equal(consolidated.investmentCashTotal, 15000);
-    // Cartera: PRCPPEB + CNXPOPA = 62.618,65
-    assert.equal(consolidated.investmentPortfolioTotal, 62618.65);
-    // Patrimonio neto total exacto: 277.618,65
-    assert.equal(consolidated.netWorth, 277618.65);
+    // Dashboard y API usan exactamente la misma fórmula
+    const consolidated = computeConsolidatedNetWorth(accounts, holdings, [fundingTransfer], "ARS", []);
+    // Liquidez: Banco Galicia ($200.000) + liquidez disponible en IOL ($0,03) = $200.000,03
+    assert.equal(consolidated.liquidNetWorth, 200000.03);
+    assert.equal(consolidated.investmentCashTotal, 0.03);
+    // Cartera: PRCPPEB + CNXPOPA = $299.999,97
+    assert.equal(consolidated.investmentPortfolioTotal, 299999.97);
+    // Patrimonio neto global exacto = $500.000,00 (los mismos $500.000 iniciales antes de transferir)
+    assert.equal(consolidated.netWorth, 500000);
 
-    const snapshot = computeNetWorthSnapshot(accounts, holdings, [], [], "ARS", []);
-    assert.equal(snapshot.liquidAssets, 215000);
-    assert.equal(snapshot.investmentCashAssets, 15000);
-    assert.equal(snapshot.investmentAssets, 62618.65);
-    assert.equal(snapshot.netWorthBase, 277618.65);
+    // Snapshot de Analytics usa exactamente la misma fórmula
+    const snapshot = computeNetWorthSnapshot(accounts, holdings, [], [fundingTransfer], "ARS", []);
+    assert.equal(snapshot.liquidAssets, 200000.03);
+    assert.equal(snapshot.investmentCashAssets, 0.03);
+    assert.equal(snapshot.investmentAssets, 299999.97);
+    assert.equal(snapshot.netWorthBase, 500000);
+  });
+
+  it("refleja ganancias no realizadas y liquidez extra sin doble conteo", () => {
+    const appreciatedHoldings: InvestmentHolding[] = [
+      { ...holdings[0], current_price: 180.0434 }, // +4.00 ARS por cuotaparte -> +4635.22 ARS
+      holdings[1],
+    ];
+    // Si además se transfieren $50.000 adicionales que quedan sin invertir -> ledger = $350.000
+    const iolBreakdown = computeAccountInvestmentBreakdown(accounts[1], 350000, appreciatedHoldings, []);
+    assert.equal(iolBreakdown.cashBalance, 50000.03);
+    assert.equal(iolBreakdown.holdingsValue, 304635.19);
+    // Total real = 50.000,03 + 304.635,19 = 354.635,22 ($350.000 fondeados + $4.635,22 ganancia no realizada)
+    assert.equal(iolBreakdown.totalValue, 354635.22);
   });
 });
 
@@ -189,11 +223,11 @@ describe("Rentas, rescates FCI y retiros sin contaminar ingresos operativos", ()
       to_account_id: null,
       category_id: "cat-inv",
       subcategory_id: null,
-      amount: 50000,
+      amount: 4635.22,
       currency: "ARS",
       exchange_rate_to_base: 1,
       type: "income",
-      description: "Rescate parcial PRCPPEB",
+      description: "Resultado rescate parcial PRCPPEB",
       merchant: "PRCPPEB",
       notes: null,
       transaction_date: "2026-12-10T12:00:00.000Z",
@@ -279,7 +313,6 @@ describe("Rentas, rescates FCI y retiros sin contaminar ingresos operativos", ()
     assert.equal(isNonOperatingInvestmentIncome(transactions[3], categories, tags), false);
 
     const rule = computeNatureRuleAnalysis(transactions, categories, "ARS", [], "2026-12", tags);
-    // Solo cuenta el sueldo operativo de $1.000.000 (excluye rescate de $50k, cupón de $12k y retiro transfer)
     assert.equal(rule.totalIncome, 1000000);
     assert.equal(rule.needAmount, 300000);
     assert.equal(rule.savingsAmount, 700000);

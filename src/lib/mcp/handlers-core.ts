@@ -981,6 +981,8 @@ export async function handleManageInvestment(
       return errResult("El monto a acreditar del rescate debe ser mayor a 0 (revisá 'unit_price' o 'proceeds_amount').");
     }
 
+    const costBasisRedeemed = round2(redeemQty * (Number(existing.avg_buy_price) || 0));
+    const realizedPnl = round2(proceeds - costBasisRedeemed);
     const remainingQty = Math.max(0, Number((currentQty - redeemQty).toFixed(6)));
     const closedHolding = remainingQty <= 1e-6;
 
@@ -1004,53 +1006,60 @@ export async function handleManageInvestment(
       if (updErr) return errResult(updErr.message);
     }
 
-    const invCategory = await resolveCategoryRef(ctx, "Inversiones");
-    const resolvedTags = await resolveTagRefs(ctx, ["rescate-fci", "no-operativo"], true);
-    const txDate =
-      typeof args.date === "string" && args.date.trim()
-        ? parseIsoDate(args.date) || new Date().toISOString()
-        : new Date().toISOString();
+    // Al reducir quantity, el capital invertido (costBasisRedeemed) vuelve automáticamente a liquidez
+    // del broker. Solo registramos en transactions la ganancia o pérdida realizada para no duplicar capital.
+    let pnlTransaction: Record<string, unknown> | null = null;
+    if (Math.abs(realizedPnl) >= 0.01) {
+      const invCategory = await resolveCategoryRef(ctx, "Inversiones");
+      const resolvedTags = await resolveTagRefs(ctx, ["rescate-fci", "no-operativo"], true);
+      const txDate =
+        typeof args.date === "string" && args.date.trim()
+          ? parseIsoDate(args.date) || new Date().toISOString()
+          : new Date().toISOString();
 
-    const { data: tx, error: txErr } = await ctx.supabase
-      .from("transactions")
-      .insert({
-        user_id: ctx.userId,
-        account_id: existing.account_id,
-        to_account_id: null,
-        category_id: invCategory?.id || null,
-        subcategory_id: null,
-        amount: proceeds,
-        currency: existing.currency,
-        exchange_rate_to_base: 1,
-        type: "income",
-        description:
-          typeof args.description === "string" && args.description.trim()
-            ? args.description.trim()
-            : `Rescate ${closedHolding ? "total" : "parcial"} ${existing.symbol} (${redeemQty} u.)`,
-        merchant: existing.symbol,
-        notes:
-          typeof args.notes === "string"
-            ? args.notes.trim() || null
-            : `Rescate de tenencia a precio unitario ${unitPrice} (excluido del ingreso operativo)`,
-        transaction_date: txDate,
-        status: "posted",
-        source: "ai_api",
-      })
-      .select("*")
-      .single();
-
-    if (txErr || !tx) {
-      return errResult(txErr?.message || "Se actualizó la tenencia, pero falló acreditar el efectivo.");
-    }
-
-    if (resolvedTags.length > 0) {
-      await ctx.supabase.from("transaction_tags").insert(
-        resolvedTags.map((t) => ({
-          transaction_id: tx.id,
-          tag_id: t.id,
+      const { data: tx, error: txErr } = await ctx.supabase
+        .from("transactions")
+        .insert({
           user_id: ctx.userId,
-        }))
-      );
+          account_id: existing.account_id,
+          to_account_id: null,
+          category_id: invCategory?.id || null,
+          subcategory_id: null,
+          amount: Math.abs(realizedPnl),
+          currency: existing.currency,
+          exchange_rate_to_base: 1,
+          type: realizedPnl > 0 ? "income" : "expense",
+          description:
+            typeof args.description === "string" && args.description.trim()
+              ? args.description.trim()
+              : `Resultado rescate ${closedHolding ? "total" : "parcial"} ${existing.symbol} (${redeemQty} u.)`,
+          merchant: existing.symbol,
+          notes:
+            typeof args.notes === "string"
+              ? args.notes.trim() || null
+              : `Rescate por ${proceeds} ${existing.currency} (costo ${costBasisRedeemed}, resultado ${realizedPnl >= 0 ? "+" : ""}${realizedPnl})`,
+          transaction_date: txDate,
+          status: "posted",
+          source: "ai_api",
+        })
+        .select("*")
+        .single();
+
+      if (txErr || !tx) {
+        return errResult(txErr?.message || "Se actualizó la tenencia, pero falló registrar el resultado realizado.");
+      }
+
+      if (resolvedTags.length > 0) {
+        await ctx.supabase.from("transaction_tags").insert(
+          resolvedTags.map((t) => ({
+            transaction_id: tx.id,
+            tag_id: t.id,
+            user_id: ctx.userId,
+          }))
+        );
+      }
+
+      pnlTransaction = { ...tx, amount: Number(tx.amount), tag_ids: resolvedTags.map((t) => t.id) };
     }
 
     const balances = await fetchAccountBalances(ctx, [existing.account_id]);
@@ -1061,9 +1070,11 @@ export async function handleManageInvestment(
       redeemed_quantity: redeemQty,
       remaining_quantity: remainingQty,
       unit_price: unitPrice,
-      proceeds_credited: proceeds,
-      non_operating_income: true,
-      transaction: { ...tx, amount: Number(tx.amount), tag_ids: resolvedTags.map((t) => t.id) },
+      proceeds_amount: proceeds,
+      cost_basis_redeemed: costBasisRedeemed,
+      realized_pnl: realizedPnl,
+      non_operating_income: realizedPnl > 0,
+      transaction: pnlTransaction,
       account_balances: balances,
     });
   }

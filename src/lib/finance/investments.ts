@@ -49,9 +49,11 @@ export interface PortfolioSummary {
 }
 
 export interface InvestmentAccountBreakdown {
-  cashBalance: number;
-  holdingsValue: number;
-  totalValue: number;
+  ledgerBalance: number; // Saldo contable fondeado en la cuenta (transferencias ± movimientos)
+  holdingsCostBasis: number; // Capital invertido en tenencias activas (quantity * avg_buy_price)
+  cashBalance: number; // Liquidez disponible real en el broker (sin doble conteo)
+  holdingsValue: number; // Valor de mercado actual de la cartera (quantity * current_price)
+  totalValue: number; // Valor total real de la cuenta (cashBalance + holdingsValue)
   holdingsCount: number;
 }
 
@@ -169,34 +171,51 @@ export function computePortfolioSummary(
 }
 
 // Calcula la separación explícita Liquidez vs. Valor de cartera para una cuenta de inversión
+// sin doble conteo:
+// - ledgerBalance es el capital fondeado en la cuenta (ej. transferencia de $300.000 al broker).
+// - holdingsCostBasis es la parte de ese capital ya invertida en tenencias activas.
+// - cashBalance = max(0, ledgerBalance - holdingsCostBasis) es la liquidez realmente disponible.
+// - totalValue = cashBalance + holdingsValue (refleja liquidez + valor de mercado actual sin duplicar).
 export function computeAccountInvestmentBreakdown(
   account: Pick<Account, "id" | "currency">,
-  cashBalance: number,
+  ledgerBalance: number,
   holdings: InvestmentHolding[],
   rates: ExchangeRate[]
 ): InvestmentAccountBreakdown {
   const accHoldings = holdings.filter((h) => h.account_id === account.id);
   let rawHoldingsVal = 0;
+  let rawHoldingsCost = 0;
 
   for (const h of accHoldings) {
     const m = computeHoldingMetrics(h);
     rawHoldingsVal += convertToBase(m.rawMarketValue, h.currency, account.currency, rates);
+    rawHoldingsCost += convertToBase(m.rawCostBasis, h.currency, account.currency, rates);
   }
 
-  const safeCash = round2(Number(cashBalance) || 0);
+  const safeLedger = round2(Number(ledgerBalance) || 0);
+  const holdingsCostBasis = round2(rawHoldingsCost);
   const holdingsValue = round2(rawHoldingsVal);
 
+  // Si no hay tenencias, todo el saldo contable es liquidez.
+  // Si el saldo contable es negativo (descubierto/caución), se conserva como pasivo.
+  const cashBalance =
+    accHoldings.length === 0 || safeLedger < 0
+      ? safeLedger
+      : Math.max(0, round2(safeLedger - rawHoldingsCost));
+
   return {
-    cashBalance: safeCash,
+    ledgerBalance: safeLedger,
+    holdingsCostBasis,
+    cashBalance,
     holdingsValue,
-    totalValue: round2(safeCash + holdingsValue),
+    totalValue: round2(cashBalance + holdingsValue),
     holdingsCount: accHoldings.length,
   };
 }
 
 // Calcula el patrimonio neto consolidado evitando doble conteo:
 // - Cuentas no inversión: su saldo exacto (liquidez / tarjetas / etc.)
-// - Cuentas de inversión: liquidez disponible (saldo en cuenta) + valor de cartera (holdings)
+// - Cuentas de inversión: liquidez disponible real (cashBalance) + valor de cartera (holdingsValue)
 export function computeConsolidatedNetWorth(
   accounts: Account[],
   holdings: InvestmentHolding[],
@@ -214,25 +233,20 @@ export function computeConsolidatedNetWorth(
   );
 
   for (const acc of activeNetWorthAccounts) {
-    const cashBal = useStoredAccountBalance
+    const ledgerBal = useStoredAccountBalance
       ? Number(acc.current_balance) || 0
       : computeAccountBreakdown(acc, transactions).computedBalance;
-    const cashBase = convertToBase(cashBal, acc.currency, baseCurrency, rates);
-
-    rawLiquidNetWorth += cashBase;
 
     if (acc.account_type === "investment") {
+      const inv = computeAccountInvestmentBreakdown(acc, ledgerBal, holdings, rates);
+      const cashBase = convertToBase(inv.cashBalance, acc.currency, baseCurrency, rates);
+      const portfolioBase = convertToBase(inv.holdingsValue, acc.currency, baseCurrency, rates);
+      rawLiquidNetWorth += cashBase;
       rawInvestmentCash += cashBase;
-      const accHoldings = holdings.filter((h) => h.account_id === acc.id);
-      for (const h of accHoldings) {
-        const m = computeHoldingMetrics(h);
-        rawInvestmentPortfolio += convertToBase(
-          m.rawMarketValue,
-          h.currency,
-          baseCurrency,
-          rates
-        );
-      }
+      rawInvestmentPortfolio += portfolioBase;
+    } else {
+      const cashBase = convertToBase(ledgerBal, acc.currency, baseCurrency, rates);
+      rawLiquidNetWorth += cashBase;
     }
   }
 

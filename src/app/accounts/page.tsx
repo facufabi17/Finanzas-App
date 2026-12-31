@@ -208,7 +208,8 @@ export default function AccountsPage() {
           currency: holding.currency,
         });
       } else if (mode === "redeem") {
-        // Rescate total o parcial: actualiza o cierra holding y acredita liquidez en la cuenta de inversión
+        // Rescate total o parcial: actualiza o cierra holding y registra solo el resultado realizado
+        // para no duplicar el capital que ya forma parte del saldo fondeado en la cuenta broker.
         const redeemQty = Number(actionQty.replace(",", "."));
         const unitPrice = Number(actionPrice.replace(",", ".")) || holding.current_price;
         if (!redeemQty || redeemQty <= 0 || redeemQty > holding.quantity + 1e-6) return;
@@ -218,6 +219,8 @@ export default function AccountsPage() {
             : round2(redeemQty * unitPrice);
         if (proceeds <= 0) return;
 
+        const costBasisRedeemed = round2(redeemQty * (Number(holding.avg_buy_price) || 0));
+        const realizedPnl = round2(proceeds - costBasisRedeemed);
         const remainingQty = Math.max(0, Number((holding.quantity - redeemQty).toFixed(6)));
         const isFull = remainingQty <= 1e-6;
 
@@ -237,28 +240,32 @@ export default function AccountsPage() {
           });
         }
 
-        await addTransaction({
-          account_id: holding.account_id,
-          to_account_id: null,
-          category_id: findInvestmentCategoryId(),
-          subcategory_id: null,
-          amount: proceeds,
-          currency: holding.currency,
-          exchange_rate_to_base: 1,
-          type: "income",
-          description: `Rescate ${isFull ? "total" : "parcial"} ${holding.symbol} (${formatHoldingQuantity(redeemQty)} u.)`,
-          merchant: holding.symbol,
-          notes:
-            actionNotes.trim() ||
-            `Rescate a ${unitPrice} ${holding.currency}/u. (acreditación no operativa en broker)`,
-          transaction_date: new Date(`${actionDate}T12:00:00`).toISOString(),
-          status: "posted",
-          linked_transaction_id: null,
-          source: "manual",
-          external_ref: null,
-          tag_ids: findNonOperatingTagIds("rescate-fci"),
-          applyRules: false,
-        });
+        // Al reducir quantity, el capital (costBasisRedeemed) vuelve automáticamente a Liquidez.
+        // Solo registramos en la cuenta la ganancia o pérdida realizada para que el saldo cuadre al centavo.
+        if (Math.abs(realizedPnl) >= 0.01) {
+          await addTransaction({
+            account_id: holding.account_id,
+            to_account_id: null,
+            category_id: findInvestmentCategoryId(),
+            subcategory_id: null,
+            amount: Math.abs(realizedPnl),
+            currency: holding.currency,
+            exchange_rate_to_base: 1,
+            type: realizedPnl > 0 ? "income" : "expense",
+            description: `Resultado rescate ${isFull ? "total" : "parcial"} ${holding.symbol} (${formatHoldingQuantity(redeemQty)} u.)`,
+            merchant: holding.symbol,
+            notes:
+              actionNotes.trim() ||
+              `Rescate por ${proceeds} ${holding.currency} (costo ${costBasisRedeemed}, resultado ${realizedPnl >= 0 ? "+" : ""}${realizedPnl})`,
+            transaction_date: new Date(`${actionDate}T12:00:00`).toISOString(),
+            status: "posted",
+            linked_transaction_id: null,
+            source: "manual",
+            external_ref: null,
+            tag_ids: findNonOperatingTagIds("rescate-fci"),
+            applyRules: false,
+          });
+        }
       } else if (mode === "yield") {
         // Renta / cupón explícito: separado del flujo de caja operativo mediante categoría Inversiones
         const yieldAmount = round2(Number(actionAmount.replace(",", ".")));
@@ -632,53 +639,70 @@ export default function AccountsPage() {
                           </div>
                         </div>
 
-                        <div className="flex items-end justify-between gap-2">
-                          <div>
-                            <p className="text-xs text-slate-400">
-                              {isCard
-                                ? "Saldo / Resumen actual"
-                                : isReceivable
-                                  ? "Saldo pendiente por cobrar"
-                                  : isInvestment
-                                    ? "Valor total (Liquidez + Cartera)"
-                                    : "Saldo actual exacto"}
-                            </p>
-                            <p
-                              className={`text-2xl font-extrabold ${
-                                isReceivable
-                                  ? balance > 0
-                                    ? "text-violet-400"
-                                    : balance < 0
-                                      ? "text-amber-400"
-                                      : "text-emerald-400"
-                                  : (invBreakdown ? invBreakdown.totalValue : balance) < 0
-                                    ? "text-rose-400"
-                                    : ""
-                              }`}
-                            >
-                              {formatCurrency(invBreakdown ? invBreakdown.totalValue : balance, acc.currency, hide)}
-                            </p>
-                            {invBreakdown && (
-                              <p className="text-[11px] text-slate-400 mt-0.5">
-                                Liquidez: <strong className="text-slate-200">{formatCurrency(invBreakdown.cashBalance, acc.currency, hide)}</strong>
-                                {" "}· Cartera ({invBreakdown.holdingsCount}): <strong className="text-sky-400">{formatCurrency(invBreakdown.holdingsValue, acc.currency, hide)}</strong>
+                        {invBreakdown ? (
+                          <div className="grid grid-cols-3 gap-2">
+                            <div className="rounded-xl bg-slate-100/70 dark:bg-slate-900/70 border border-slate-800/70 p-2.5">
+                              <p className="text-[10px] text-slate-400">Liquidez</p>
+                              <p className="text-sm font-bold text-slate-100 mt-0.5 tabular-nums">
+                                {formatCurrency(invBreakdown.cashBalance, acc.currency, hide)}
                               </p>
+                            </div>
+                            <div className="rounded-xl bg-sky-500/10 border border-sky-500/25 p-2.5">
+                              <p className="text-[10px] text-sky-300/90">
+                                Cartera ({invBreakdown.holdingsCount})
+                              </p>
+                              <p className="text-sm font-bold text-sky-300 mt-0.5 tabular-nums">
+                                {formatCurrency(invBreakdown.holdingsValue, acc.currency, hide)}
+                              </p>
+                            </div>
+                            <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/25 p-2.5">
+                              <p className="text-[10px] text-emerald-300/90">Total real</p>
+                              <p className="text-sm font-extrabold text-emerald-400 mt-0.5 tabular-nums">
+                                {formatCurrency(invBreakdown.totalValue, acc.currency, hide)}
+                              </p>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="flex items-end justify-between gap-2">
+                            <div>
+                              <p className="text-xs text-slate-400">
+                                {isCard
+                                  ? "Saldo / Resumen actual"
+                                  : isReceivable
+                                    ? "Saldo pendiente por cobrar"
+                                    : "Saldo actual exacto"}
+                              </p>
+                              <p
+                                className={`text-2xl font-extrabold ${
+                                  isReceivable
+                                    ? balance > 0
+                                      ? "text-violet-400"
+                                      : balance < 0
+                                        ? "text-amber-400"
+                                        : "text-emerald-400"
+                                    : balance < 0
+                                      ? "text-rose-400"
+                                      : ""
+                                }`}
+                              >
+                                {formatCurrency(balance, acc.currency, hide)}
+                              </p>
+                            </div>
+                            {isReceivable && (
+                              <span
+                                className={`rounded-full px-2.5 py-1 text-[11px] font-semibold border ${
+                                  balance > 0
+                                    ? "bg-violet-500/15 text-violet-300 border-violet-500/30"
+                                    : balance < 0
+                                      ? "bg-amber-500/15 text-amber-300 border-amber-500/30"
+                                      : "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+                                }`}
+                              >
+                                {balance > 0 ? "Me deben" : balance < 0 ? "Le debo" : "Saldado"}
+                              </span>
                             )}
                           </div>
-                          {isReceivable && (
-                            <span
-                              className={`rounded-full px-2.5 py-1 text-[11px] font-semibold border ${
-                                balance > 0
-                                  ? "bg-violet-500/15 text-violet-300 border-violet-500/30"
-                                  : balance < 0
-                                    ? "bg-amber-500/15 text-amber-300 border-amber-500/30"
-                                    : "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
-                              }`}
-                            >
-                              {balance > 0 ? "Me deben" : balance < 0 ? "Le debo" : "Saldado"}
-                            </span>
-                          )}
-                        </div>
+                        )}
 
                         {/* Desglose verificable del saldo */}
                         <div className="rounded-xl bg-slate-100/70 dark:bg-slate-900/60 p-3 text-[11px] space-y-1">

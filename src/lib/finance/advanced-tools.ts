@@ -14,7 +14,7 @@ import {
   round2,
 } from "@/lib/utils/format";
 import {
-  computeHoldingMetrics,
+  computeAccountInvestmentBreakdown,
   isNonOperatingInvestmentIncome,
 } from "@/lib/finance/investments";
 
@@ -91,29 +91,19 @@ export function computeNetWorthSnapshot(
       if (balBase < 0) creditCardLiabilities += Math.abs(balBase);
       else liquidAssets += balBase; // Saldo a favor en tarjeta
     } else if (acc.account_type === "investment") {
-      // Separación estricta sin doble conteo:
-      // - El saldo de la cuenta refleja únicamente la liquidez disponible (no invertida).
-      // - El valor de cartera proviene exclusivamente de los holdings asociados.
-      if (balBase >= 0) {
-        liquidAssets += balBase;
-        investmentCashAssets += balBase;
-      } else {
-        negativeAccountLiabilities += Math.abs(balBase);
-      }
+      // Usa la misma regla sin doble conteo:
+      // cashBalance = max(0, ledgerBalance - holdingsCostBasis) y holdingsValue = suma de market_value.
+      const inv = computeAccountInvestmentBreakdown(acc, bal, holdings, effectiveRates);
+      const cashBase = convertToBase(inv.cashBalance, acc.currency, baseCurrency, effectiveRates);
+      const holdingsBase = convertToBase(inv.holdingsValue, acc.currency, baseCurrency, effectiveRates);
 
-      const accHoldings = holdings.filter((h) => h.account_id === acc.id);
-      const holdingsVal = accHoldings.reduce(
-        (s, h) =>
-          s +
-          convertToBase(
-            computeHoldingMetrics(h).rawMarketValue,
-            h.currency,
-            baseCurrency,
-            effectiveRates
-          ),
-        0
-      );
-      investmentAssets += holdingsVal;
+      if (cashBase >= 0) {
+        liquidAssets += cashBase;
+        investmentCashAssets += cashBase;
+      } else {
+        negativeAccountLiabilities += Math.abs(cashBase);
+      }
+      investmentAssets += holdingsBase;
     } else if (acc.account_type === "receivable") {
       // Cuentas por cobrar a terceros: saldo positivo = activo por cobrar; negativo = saldo a favor del tercero
       if (balBase >= 0) receivableAssets += balBase;
